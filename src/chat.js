@@ -494,6 +494,13 @@ const nuanceName = (n) => (n ? ['', '완전 직역', '직역 위주', '균형', 
 const pretty = (t) => String(t ?? '').replace(/<sup>(\[\d+\])<\/sup>/g, '$1').replace(/<br>\s*<small>/g, '  ').replace(/<\/small>/g, '');
 const marked = (base, text) => diffWords(pretty(base), pretty(text)).map(w => (w.changed ? `<mark class="pz-diff">${esc(w.t)}</mark>` : esc(w.t))).join('');
 
+// The chat file is authoritative. Optional line-cache writes must never hold
+// up the visible update, the chat save, or the confirmation.
+function cacheEdits(from, to, style, seg, bodies) {
+    void rememberBodies(from, to, style, seg.slots.map(x => x.body), bodies)
+        .catch(() => console.warn('[Prism] 문단 캐시를 갱신하지 못했어요.'));
+}
+
 export async function openVersions(id) {
     id = Number(id);
     const c = ctx();
@@ -562,12 +569,28 @@ export async function openVersions(id) {
     root.addEventListener('click', async (ev) => {
         const t = ev.target.closest('button, input');
         if (!t) return;
-        if (t.matches('.pz-cand')) st.chosen[Number(t.dataset.k)] = t.dataset.text;
-        else if (t.matches('.pz-pill')) {
+        if (t.matches('.pz-cand')) {
+            st.chosen[Number(t.dataset.k)] = t.dataset.text;
+            const row = t.parentElement;
+            row.querySelector('.pz-custom')?.remove();
+            row.querySelector('.on')?.classList.remove('on');
+            t.classList.add('on');
+            return;
+        } else if (t.matches('.pz-pill')) {
             seg.slots.forEach((_, k) => {
                 const pick = t.dataset.all === 'ai' ? st.ai?.[k] : versions[Number(t.dataset.all)]?.b[k];
                 if (pick) st.chosen[k] = pick;
             });
+            // The highlights compare against A and never depend on selection.
+            // Leave the text, scroll position and any active editor in place.
+            for (const button of root.querySelectorAll('button.pz-cand')) {
+                button.classList.toggle('on', button.dataset.text === st.chosen[Number(button.dataset.k)]);
+            }
+            for (const custom of root.querySelectorAll('.pz-custom')) {
+                if (custom.parentElement.querySelector('button.on')) custom.remove();
+            }
+            for (const area of root.querySelectorAll('.pz-edit-area')) area.value = st.chosen[Number(area.dataset.k)];
+            return;
         } else if (t.matches('[data-edit]')) {
             const k = Number(t.dataset.edit);
             if (st.editing.has(k)) { st.chosen[k] = repairEdit(st.editing.get(k), st.chosen[k]); st.editing.delete(k); }
@@ -596,21 +619,42 @@ export async function openVersions(id) {
     root.addEventListener('change', (ev) => { if (ev.target.matches('.pz-nuance')) st.newNuance = ev.target.value; });
 
     render();
-    const res = await new c.Popup(root, c.POPUP_TYPE.TEXT, '', { okButton: '적용', cancelButton: '닫기', wide: true, large: true, allowVerticalScrolling: true, leftAlign: true }).show();
+    let closing;
+    const res = await new c.Popup(root, c.POPUP_TYPE.TEXT, '', {
+        okButton: '적용', cancelButton: '닫기', wide: true, large: true, allowVerticalScrolling: true, leftAlign: true,
+        onClosing: () => { closing = performance.now(); return true; },
+    }).show();
     if (res !== c.POPUP_RESULT.AFFIRMATIVE) return;
+    const closed = performance.now();
     for (const [k, before] of st.editing) st.chosen[k] = repairEdit(before, st.chosen[k]);
 
-    const msg = c.chat[id];
-    if (!isOurs(msg) || msg.mes !== source) { toastr.warning('그 사이 메시지가 바뀌어서 적용하지 않았어요.', 'Prism'); return; }
+    const msg = ctx().chat[id];
+    if (msg !== m || !isOurs(msg) || msg.mes !== source) { toastr.warning('그 사이 메시지가 바뀌어서 적용하지 않았어요.', 'Prism'); return; }
     const final = assemble(seg, st.chosen);
     const s = S();
     const p = prismOf(msg);
     if (final === msg.extra.display_text && !(s.clearAltOnMerge && p.alt?.length)) return;
     storeTranslation(msg, final, { n: 0, keepPrev: !s.clearAltOnMerge });
     if (s.clearAltOnMerge) delete msg.extra.prism.alt;
-    await rememberBodies(storyLangOf(source), s.viewLang, currentStyle(), seg.slots.map(x => x.body), st.chosen);
+    const assembled = performance.now();
     rerender(id);
-    await c.saveChat();
+    const rendered = performance.now();
+    const saved = c.saveChat();
+    if (s.cacheOn) cacheEdits(storyLangOf(source), s.viewLang, currentStyle(), seg, st.chosen);
+    await saved;
+    const savedAt = performance.now();
+    // Include the next turn: the rendered event can run other extensions even
+    // after saveChat resolves. Log durations only, never the chat contents.
+    setTimeout(() => {
+        const now = performance.now();
+        if (now - (closing ?? closed) > 1000) {
+            console.warn('[Prism] 번역본 적용 소요 시간(ms)', {
+                '창 닫기': Math.round(closed - (closing ?? closed)), '합치기': Math.round(assembled - closed),
+                '채팅 표시': Math.round(rendered - assembled), '저장 대기': Math.round(savedAt - rendered),
+                '저장 후 응답 대기': Math.round(now - savedAt),
+            });
+        }
+    }, 0);
     toastr.success('고른 번역을 적용했어요.', 'Prism');
 }
 
@@ -710,10 +754,11 @@ export async function openEditor(id, focus = null) {
     const s = S();
     const from = storyLangOf(msg.mes);
     storeTranslation(msg, assemble(seg, after), { n: prismOf(msg).n, style: prismOf(msg).style, keepPrev: true });
-    await rememberBodies(from, s.viewLang, prismOf(msg).style || prismOf(msg).n, seg.slots.map(x => x.body), after);
     learnEdits(seg, before, after, from, s.viewLang);
     rerender(id);
-    await c.saveChat();
+    const saved = c.saveChat();
+    if (s.cacheOn) cacheEdits(from, s.viewLang, prismOf(msg).style || prismOf(msg).n, seg, after);
+    await saved;
     toastr.success(`${changed}개 문단을 고쳤어요.`, 'Prism');
 }
 

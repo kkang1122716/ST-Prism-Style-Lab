@@ -14,7 +14,7 @@ import { hash, segmentize, assemble, extractBodies, numbered, parseNumbered, tid
 import { buildSystem, buildUser, presetMessages, promptFor, splitWords, pairKey, LANG_LABEL, termSources, buildPolishSystem, buildPolishUser } from '../lib/prompt.js';
 import { callModel, cancelledError } from '../lib/api.js';
 import { isInLanguage, detectLanguage, sameLanguage } from '../lib/lang.js';
-import { cacheGet, cacheSet } from '../lib/cache.js';
+import { cacheGet, cacheSetMany } from '../lib/cache.js';
 import { extractNotes, attachNotes, stripMarks, textWithoutNotes, toMarked } from '../lib/notes.js';
 import { expandedLines, shortLines, sameSize } from '../lib/check.js';
 
@@ -275,31 +275,37 @@ export function dropTranslation(m) {
  * mentions, the character voices, words to keep and reader requests. Part of the cache key,
  * so editing the book or those fields is not hidden by cached lines.
  */
-function instructionTag(body) {
+function cacheKeyFor(from, to, nuance, notes) {
+    // Freeze the chat-specific inputs once, before any background writes.
     const s = S();
-    const low = String(body).toLowerCase();
-    const has = (w) => { const n = String(w || '').trim().toLowerCase(); return !!n && low.includes(n); };
     const b = s.useBook !== false ? getBook() : null;
-    const terms = (b?.glossary || []).filter(g => g.dst).flatMap(g => termSources(g).filter(has).map(x => `${x}=${g.dst.trim()}`));
-    const voices = (b?.voices || []).filter(v => v.name).map(v => `${v.name}:${v.aliases || ''}:${v.style || ''}:${v.words || ''}`);
-    const keep = splitWords(s.keepWords).filter(has);
-    return hash([terms.join('\n'), voices.join('\n'), keep.join('\n'), String(s.readerNotes || '').trim(), String(b?.setting || '').trim()].join('\u0001'));
+    const terms = (b?.glossary || []).filter(g => g.dst).flatMap(g =>
+        termSources(g).map(x => ({ source: x.toLowerCase(), pair: `${x}=${g.dst.trim()}` })));
+    const voices = (b?.voices || []).filter(v => v.name).map(v => `${v.name}:${v.aliases || ''}:${v.style || ''}:${v.words || ''}`).join('\n');
+    const keep = splitWords(s.keepWords);
+    const reader = String(s.readerNotes || '').trim(), setting = String(b?.setting || '').trim();
+    const prefix = `${from}|${to}|${nuance?.key ?? hash(resolveStyle(s, nuance).text)}|${notes ? 'n' : ''}${s.classicRead ? 'c' : ''}|${hash(promptFor(s, to, from))}`;
+    return body => {
+        const low = String(body).toLowerCase();
+        const matches = terms.filter(t => low.includes(t.source)).map(t => t.pair);
+        const kept = keep.filter(w => low.includes(w.toLowerCase()));
+        const tag = hash([matches.join('\n'), voices, kept.join('\n'), reader, setting].join('\u0001'));
+        return hash(`${prefix}|${tag}|${body}`);
+    };
 }
 
 /** Translator's notes are on unless turned off in settings. */
 export const notesOn = () => S().notes !== false;
 
-function cacheKey(from, to, nuance, body, notes = notesOn()) {
-    const s = S();
-    return hash(`${from}|${to}|${nuance?.key ?? hash(resolveStyle(s, nuance).text)}|${notes ? 'n' : ''}${s.classicRead ? 'c' : ''}|${hash(promptFor(s, to, from))}|${instructionTag(body)}|${body}`);
-}
-
 export async function rememberBodies(from, to, nuance, sources, bodies, notes = notesOn()) {
     const s = S();
-    if (!s.cacheOn) return;
+    if (!s.cacheOn || !sources.length) return;
+    const keyFor = cacheKeyFor(from, to, nuance, notes);
+    const entries = new Map();
     for (let k = 0; k < sources.length; k++) {
-        if (bodies[k] && bodies[k] !== sources[k]) await cacheSet(cacheKey(from, to, nuance, sources[k], notes), bodies[k], Number(s.cacheMax) || 3000);
+        if (bodies[k] && bodies[k] !== sources[k]) entries.set(keyFor(sources[k]), bodies[k]);
     }
+    if (entries.size) await cacheSetMany(entries, Number(s.cacheMax) || 3000);
 }
 
 /** Size of one request: characters and lines per batch. 0 characters = no splitting. */
@@ -439,8 +445,9 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
     let targets = eligible;
     if (s.cacheOn && !fresh) {
         const left = [];
+        const keyFor = cacheKeyFor(from, to, nuance, notes);
         for (const k of targets) {
-            const hit = await cacheGet(cacheKey(from, to, nuance, bodies[k], notes));
+            const hit = await cacheGet(keyFor(bodies[k]));
             if (hit) out[k] = hit; else left.push(k);
         }
         targets = left;
