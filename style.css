@@ -1,3 +1,11 @@
+/* Pretendard 1.3.9, SIL OFL 1.1. Served by the extension, no CDN. */
+@font-face {
+    font-family: "Prism UI";
+    src: url("./fonts/PretendardVariable.woff2") format("woff2");
+    font-weight: 100 900;
+    font-display: swap;
+}
+
 /* Prism 번역기 — follows the active SillyTavern theme through its CSS variables. */
 
 :root {
@@ -32,7 +40,7 @@
 .pz-field .text_pole, .pz-field select { margin: 0; }
 .pz-inline-field { flex-direction: row; align-items: center; justify-content: space-between; }
 .pz-inline-field input { width: 90px; flex: none; }
-.pz-sub { font-size: .78em; font-weight: 700; letter-spacing: .04em; color: var(--pz-muted); margin-top: 4px; }
+.pz-sub { font-size: .78em; font-weight: 700; letter-spacing: normal; color: var(--pz-muted); margin-top: 4px; }
 .pz-note { font-size: .82em; color: var(--pz-muted); line-height: 1.5; }
 .mes_text sup.pz-fn { color: var(--pz-muted); opacity: .75; font-size: .62em; font-weight: 400; margin-left: .05em; cursor: help; user-select: none; }
 .mes_text .pz-footnotes { margin-top: 1.1em; padding: .45em .7em; border-left: 2px solid color-mix(in srgb, var(--pz-muted) 45%, transparent); font-size: .76em; line-height: 1.5; color: var(--pz-muted); opacity: .8; font-style: normal; }
@@ -254,7 +262,7 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
     padding: 14px; border-radius: 16px;
     background: var(--pz-card); border: 1px solid var(--pz-card-bd); box-shadow: var(--pz-card-sh);
 }
-#pz_settings .pz-hero > .pz-tog b { font-size: 1.05em; }
+#pz_settings .pz-hero > .pz-tog b { font-size: 18px; }
 #pz_settings .pz-sec-h { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 1em; font-weight: 700; }
 #pz_settings .pz-sec-h > i { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 10px; background: var(--pz-well); box-shadow: var(--pz-well-sh); color: var(--pz-accent); font-size: .9em; }
 #pz_settings .pz-sec-h > span { flex: none; }
@@ -430,7 +438,7 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
 
 /* A compact desktop header, with language controls above the tiles on phones. */
 #pz_settings .pz-shell, .pz-pop {
-    font: 16px/1.52 system-ui, sans-serif;
+    font: 400 16px/1.5 var(--pz-ui-font);
     text-shadow: none; word-break: keep-all; overflow-wrap: anywhere;
 }
 #pz_settings .pz-shell *, .pz-pop * { box-sizing: border-box; min-width: 0; }
@@ -538,3 +546,42 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
     .pz-pop .pz-term .text_pole { grid-column: 2; }
     .pz-pop .pz-term .pz-icon { grid-row: 1 / 3; grid-column: 3; }
 }
+
+/* Keep host theme fonts out of the panel without overriding icon fonts or chat. */
+:is(#pz_settings, .pz-pop) {
+    --pz-ui-font: "Prism UI", Pretendard, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+    --pz-caption: 14px;
+    --pz-label: 16px;
+    --pz-title: 18px;
+    letter-spacing: -.015em;
+}
+:is(#pz_settings, .pz-pop) :is(.pz-brand, h4, label, span, b, small, input, textarea, select, option, button, summary, .pz-ed, .pz-note, .pz-src):not([class*="fa-"]) {
+    font-family: var(--pz-ui-font) !important;
+    letter-spacing: inherit;
+    text-shadow: none;
+}
+:is(#pz_settings, .pz-pop) :is(.pz-brand, .pz-sec-h, .pz-pop-head b) {
+    font-size: var(--pz-title);
+    font-weight: 700;
+    line-height: 1.35;
+}
+:is(#pz_settings, .pz-pop) :is(.pz-tog-text, .pz-field > span, .pz-style-group b, .pz-sub, summary) {
+    font-size: var(--pz-label);
+    font-weight: 550;
+    line-height: 1.45;
+}
+:is(#pz_settings, .pz-pop) :is(.pz-tog-text small, .pz-brand small, .pz-sec-h > small, .pz-field small, .pz-note, .pz-src, .pz-pop-head small, .pz-var-help, .pz-order, .pz-entry small) {
+    font-size: var(--pz-caption);
+    font-weight: 400;
+    line-height: 1.5;
+}
+:is(#pz_settings, .pz-pop) :is(.pz-tab b, .pz-seg span, .pz-overview span, .pz-style-group button) {
+    font-size: var(--pz-caption);
+    font-weight: 500;
+    line-height: 1.35;
+}
+:is(#pz_settings, .pz-pop) :is(.pz-tab.on b, .pz-seg input:checked + span, button[aria-pressed=true]) { font-weight: 650; }
+#pz_settings .pz-tab.on .pz-tab-text small { font-weight: 400; }
+#pz_settings .pz-tog-text { gap: 3px; }
+#pz_settings .pz-brand { font-size: var(--pz-label); }
+#pz_settings .pz-brand b { font-size: var(--pz-title); font-weight: 700; }

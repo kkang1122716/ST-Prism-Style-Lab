@@ -125,3 +125,7 @@ llm-translator-custom과 Interpres를 써 본 경험에서 기능 아이디어�
 ```
 for f in tests/*.mjs; do node "$f"; done
 ```
+
+## 글꼴
+
+설정과 팝업에는 [Pretendard Variable 1.3.9](https://github.com/orioncactus/pretendard)를 사용해요. 글꼴은 확장에 포함되어 외부 서버에 요청하지 않아요. [SIL Open Font License 1.1](fonts/LICENSE.txt)
