@@ -5,7 +5,7 @@ import { currentStyle } from './core.js';
 // picker, the manual editor, input-box translation and SillyTavern event handling.
 
 import { segmentize, assemble, extractBodies, diffWords, plain, tokenize, repairEdit, parseNumbered, tidy, batches } from '../lib/segment.js';
-import { buildMergeSystem, buildMergeUser } from '../lib/prompt.js';
+import { buildMergeSystem, buildMergeUser, characterGuidance } from '../lib/prompt.js';
 import { withoutNotes, gatherFootnotes } from '../lib/notes.js';
 import { callModel } from '../lib/api.js';
 import {
@@ -496,8 +496,8 @@ const marked = (base, text) => diffWords(pretty(base), pretty(text)).map(w => (w
 
 // The chat file is authoritative. Optional line-cache writes must never hold
 // up the visible update, the chat save, or the confirmation.
-function cacheEdits(from, to, style, seg, bodies) {
-    void rememberBodies(from, to, style, seg.slots.map(x => x.body), bodies)
+function cacheEdits(from, to, style, seg, bodies, speaker) {
+    void rememberBodies(from, to, style, seg.slots.map(x => x.body), bodies, { speaker })
         .catch(() => console.warn('[Prism] 문단 캐시를 갱신하지 못했어요.'));
 }
 
@@ -599,7 +599,7 @@ export async function openVersions(id) {
         else if (t.matches('.pz-ai')) {
             st.busy = true; render();
             try {
-                st.ai = await aiPick(seg, versions);
+                st.ai = await aiPick(seg, versions, m.name);
                 seg.slots.forEach((_, k) => { if (st.ai[k]) st.chosen[k] = st.ai[k]; });
                 toastr.success('AI 추천을 골라 두었어요. 확인하고 적용하세요.', 'Prism');
             } catch (e) { toastr.error(String(e.message || e), 'AI 고르기 실패'); }
@@ -640,7 +640,7 @@ export async function openVersions(id) {
     rerender(id);
     const rendered = performance.now();
     const saved = c.saveChat();
-    if (s.cacheOn) cacheEdits(storyLangOf(source), s.viewLang, currentStyle(), seg, st.chosen);
+    if (s.cacheOn) cacheEdits(storyLangOf(source), s.viewLang, currentStyle(), seg, st.chosen, msg.name);
     await saved;
     const savedAt = performance.now();
     // Include the next turn: the rendered event can run other extensions even
@@ -658,7 +658,7 @@ export async function openVersions(id) {
     toastr.success('고른 번역을 적용했어요.', 'Prism');
 }
 
-async function aiPick(seg, versions) {
+async function aiPick(seg, versions, speaker) {
     const s = S();
     const items = [];
     seg.slots.forEach((slot, k) => {
@@ -669,11 +669,13 @@ async function aiPick(seg, versions) {
     });
     if (!items.length) throw new Error('버전끼리 다른 문단이 없어요.');
     const result = {};
+    const guide = characterGuidance({ settings: s, book: getBook(), text: seg.lines.join('\n'), speaker });
+    const system = buildMergeSystem(s.viewLang, s.mergePrefer, guide);
     const groups = batches(items.map(it => it.source + it.candidates.join('')), 6000, 30);
     await Promise.all(groups.map(idx => withSlot(async () => {
         const sub = idx.map(i => items[i]);
         const user = buildMergeUser(sub.map((it, j) => ({ id: j + 1, source: it.source, candidates: it.candidates })));
-        const map = parseNumbered(tidy(await callModel(s, [{ role: 'system', content: buildMergeSystem(s.viewLang, s.mergePrefer) }, { role: 'user', content: user }])), sub.length);
+        const map = parseNumbered(tidy(await callModel(s, [{ role: 'system', content: system }, { role: 'user', content: user }])), sub.length);
         sub.forEach((it, j) => {
             const v = map.get(j + 1);
             if (!v) return;
@@ -757,7 +759,7 @@ export async function openEditor(id, focus = null) {
     learnEdits(seg, before, after, from, s.viewLang);
     rerender(id);
     const saved = c.saveChat();
-    if (s.cacheOn) cacheEdits(from, s.viewLang, prismOf(msg).style || prismOf(msg).n, seg, after);
+    if (s.cacheOn) cacheEdits(from, s.viewLang, prismOf(msg).style || prismOf(msg).n, seg, after, msg.name);
     await saved;
     toastr.success(`${changed}개 문단을 고쳤어요.`, 'Prism');
 }

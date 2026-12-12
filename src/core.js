@@ -11,7 +11,7 @@ import { legacy, resolveStyle, library } from '../lib/styles.js';
 // - A line-level cache in IndexedDB (lib/cache.js) avoids paying twice for the same line.
 
 import { hash, segmentize, assemble, extractBodies, numbered, parseNumbered, tidy, batches, suspicious, acceptLine } from '../lib/segment.js';
-import { buildSystem, buildUser, presetMessages, promptFor, splitWords, pairKey, LANG_LABEL, termSources, buildPolishSystem, buildPolishUser } from '../lib/prompt.js';
+import { TASK_RULES, characterGuidance, buildSystem, buildUser, presetMessages, promptFor, splitWords, pairKey, LANG_LABEL, termSources, buildPolishSystem, buildPolishUser } from '../lib/prompt.js';
 import { callModel, cancelledError } from '../lib/api.js';
 import { isInLanguage, detectLanguage, sameLanguage } from '../lib/lang.js';
 import { cacheGet, cacheSetMany } from '../lib/cache.js';
@@ -275,7 +275,7 @@ export function dropTranslation(m) {
  * mentions, the character voices, words to keep and reader requests. Part of the cache key,
  * so editing the book or those fields is not hidden by cached lines.
  */
-function cacheKeyFor(from, to, nuance, notes) {
+function cacheKeyFor(from, to, nuance, notes, speaker) {
     // Freeze the chat-specific inputs once, before any background writes.
     const s = S();
     const b = s.useBook !== false ? getBook() : null;
@@ -284,7 +284,7 @@ function cacheKeyFor(from, to, nuance, notes) {
     const voices = (b?.voices || []).filter(v => v.name).map(v => `${v.name}:${v.aliases || ''}:${v.style || ''}:${v.words || ''}`).join('\n');
     const keep = splitWords(s.keepWords);
     const reader = String(s.readerNotes || '').trim(), setting = String(b?.setting || '').trim();
-    const prefix = `${from}|${to}|${nuance?.key ?? hash(resolveStyle(s, nuance).text)}|${notes ? 'n' : ''}${s.classicRead ? 'c' : ''}|${hash(promptFor(s, to, from))}`;
+    const prefix = `${hash(TASK_RULES)}|${hash(speaker)}|${from}|${to}|${nuance?.key ?? hash(resolveStyle(s, nuance).text)}|${notes ? 'n' : ''}${s.classicRead ? 'c' : ''}|${hash(promptFor(s, to, from))}`;
     return body => {
         const low = String(body).toLowerCase();
         const matches = terms.filter(t => low.includes(t.source)).map(t => t.pair);
@@ -297,10 +297,10 @@ function cacheKeyFor(from, to, nuance, notes) {
 /** Translator's notes are on unless turned off in settings. */
 export const notesOn = () => S().notes !== false;
 
-export async function rememberBodies(from, to, nuance, sources, bodies, notes = notesOn()) {
+export async function rememberBodies(from, to, nuance, sources, bodies, { notes = notesOn(), speaker } = {}) {
     const s = S();
     if (!s.cacheOn || !sources.length) return;
-    const keyFor = cacheKeyFor(from, to, nuance, notes);
+    const keyFor = cacheKeyFor(from, to, nuance, notes, speaker);
     const entries = new Map();
     for (let k = 0; k < sources.length; k++) {
         if (bodies[k] && bodies[k] !== sources[k]) entries.set(keyFor(sources[k]), bodies[k]);
@@ -445,7 +445,7 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
     let targets = eligible;
     if (s.cacheOn && !fresh) {
         const left = [];
-        const keyFor = cacheKeyFor(from, to, nuance, notes);
+        const keyFor = cacheKeyFor(from, to, nuance, notes, speaker);
         for (const k of targets) {
             const hit = await cacheGet(keyFor(bodies[k]));
             if (hit) out[k] = hit; else left.push(k);
@@ -486,7 +486,7 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
         throw new Error(`모델이 번역 대신 다른 답을 보냈어요: “${refusal.replace(/\s+/g, ' ').slice(0, 80)}…” `
             + '거절이라면 설정 → 프롬프트에서 “내 프리셋도 함께”를 켜거나 다른 모델을 써 보세요.');
     }
-    await rememberBodies(from, to, nuance, sent.map(k => bodies[k]), sent.map(k => out[k]), notes);
+    await rememberBodies(from, to, nuance, sent.map(k => bodies[k]), sent.map(k => out[k]), { notes, speaker });
     return { seg, out, sent: sent.length, same, missing: sent.filter(k => !out[k]).length };
 }
 
@@ -499,14 +499,15 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
  * @param {boolean[]} pick which lines to polish
  * @returns {Promise<{ bodies: string[], changed: number }>}
  */
-async function polishSlots(seg, bodies, pick, { from, to, signal, style }) {
+async function polishSlots(seg, bodies, pick, { from, to, signal, style, speaker }) {
     const s = S();
     const out = bodies.slice();
     const items = seg.slots.map((slot, k) => ({ k, source: slot.body, ...toMarked(bodies[k]) })).filter(x => pick[x.k]);
     if (!items.length) return { bodies: out, changed: 0 };
     const lim = batchLimits();
     const groups = batches(items.map(it => it.source + it.text), Math.min(lim.chars, 8000), Math.min(lim.count, 40));
-    const system = buildPolishSystem(to, from, s.readerNotes) + '\n# Preserve the selected style\n' + style.text;
+    const guide = characterGuidance({ settings: s, book: getBook(), text: seg.lines.join('\n'), speaker });
+    const system = buildPolishSystem(to, from, s.readerNotes, guide) + '\n# Preserve the selected style\n' + style.text;
     let changed = 0;
     await Promise.all(groups.map(idx => withSlot(async () => {
         if (signal?.aborted) throw cancelledError();
@@ -579,7 +580,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
             hooks.onDraft?.(id);
             await saveChatSoon();
             const fixed = await polishSlots(res.seg, merged, res.out.map((x, k) => !!x && x !== res.seg.slots[k].body), {
-                from: storyLangOf(source), to: s.viewLang, signal: ctrl.signal, style: used,
+                from: storyLangOf(source), to: s.viewLang, signal: ctrl.signal, style: used, speaker: m.name,
             }).catch(e => { if (e?.name === 'AbortError') throw e; console.warn('[Prism] polish', e); return null; });
             if (!mine() || c.chat[id] !== m || m.mes !== source) return false;
             if (fixed?.changed) storeTranslation(m, assemble(res.seg, fixed.bodies), { n: 3, style, keepPrev: true, partial, kind: 'polished', minKeep: 1 });
