@@ -289,6 +289,8 @@ function cacheKeyFor(from, to, nuance, notes, speaker) {
         const low = String(body).toLowerCase();
         const matches = terms.filter(t => low.includes(t.source)).map(t => t.pair);
         const kept = keep.filter(w => low.includes(w.toLowerCase()));
+        // Retire cached lines made with the old alias/term instructions only.
+        if (matches.length || voices) matches.unshift('exact-forms-v2');
         const tag = hash([matches.join('\n'), voices, kept.join('\n'), reader, setting].join('\u0001'));
         return hash(`${prefix}|${tag}|${body}`);
     };

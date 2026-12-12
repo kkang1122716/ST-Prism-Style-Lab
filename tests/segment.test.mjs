@@ -225,13 +225,13 @@ import { recordKeys } from '../lib/segment.js';
 }
 console.log('card markup tests passed');
 
-// One glossary row can hold several spellings; rows with the same rendering can be joined.
+// One glossary row can hold several spellings; the reader can join selected spelling variants.
 import { termSources, compactGlossary } from '../lib/prompt.js';
 {
     assert.deepEqual(termSources({ src: '陈宫, Chen Gong、 公台' }), ['陈宫', 'Chen Gong', '公台']);
     const { glossary, merged } = compactGlossary([
         { src: 'Lü Bu', dst: '여포' }, { src: 'Cao Cao', dst: '조조' }, { src: 'Lu Bu', dst: '여포' }, { src: '吕布', dst: '여포' }, { src: 'Fengxian', dst: '봉선' },
-    ]);
+    ], new Set([0, 2, 3]));
     assert.equal(merged, 2);
     assert.deepEqual(glossary, [{ src: 'Lü Bu, Lu Bu, 吕布', dst: '여포' }, { src: 'Cao Cao', dst: '조조' }, { src: 'Fengxian', dst: '봉선' }]);
     const book = { voices: [], glossary: [{ src: '吕布, Lü Bu', dst: '여포' }, { src: 'Cao Cao', dst: '조조' }] };

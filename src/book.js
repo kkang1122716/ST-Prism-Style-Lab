@@ -2,7 +2,8 @@ import { popupSurface } from './surface.js';
 // The voice & glossary manager: per-character voices, glossary, examples and story
 // background, collecting them from cards, world info and chat, and import / export.
 
-import { buildScanSystem, SCAN_DEFAULT, SCAN_FORMAT, voiceNames, termSources, compactGlossary } from '../lib/prompt.js';
+import { buildScanSystem, SCAN_DEFAULT, SCAN_FORMAT, voiceNames } from '../lib/prompt.js';
+import { compactGlossary, mergeTerms, scanTerms } from '../lib/glossary.js';
 import { parseJsonObject, packScan } from '../lib/segment.js';
 import { detectLanguage, proseOnly } from '../lib/lang.js';
 import { callModel } from '../lib/api.js';
@@ -81,7 +82,7 @@ export async function scanMaterial() {
 }
 
 
-function mergeBook(book, data, overwrite) {
+export function mergeBook(book, data, overwrite) {
     let added = 0, updated = 0;
     const t = (x) => String(x ?? '').trim();
     const setting = t(data.setting).slice(0, 500);
@@ -95,7 +96,12 @@ function mergeBook(book, data, overwrite) {
         const name = t(v.name);
         if (!name) continue;
         const names = new Set(voiceNames({ name, aliases: v.aliases }).map(n => n.toLowerCase()));
-        const hit = book.voices.find(x => voiceNames(x).some(n => names.has(n.toLowerCase())));
+        // Two unrelated speakers can share a title. Prefer an exact name and
+        // only use an unambiguous name-to-alias link, never an alias-to-alias link.
+        const matches = book.voices.filter(x => names.has(t(x.name).toLowerCase()) ||
+            voiceNames(x).some(n => n.toLowerCase() === name.toLowerCase()));
+        const hit = matches.find(x => t(x.name).toLowerCase() === name.toLowerCase())
+            || (matches.length === 1 ? matches[0] : null);
         if (!hit) { book.voices.push({ name, aliases: t(v.aliases), style: t(v.style), words: t(v.words) }); added++; continue; }
         // Always learn new names for a known character: it is how the translator finds them.
         const known = new Set(voiceNames(hit).map(n => n.toLowerCase()));
@@ -103,20 +109,9 @@ function mergeBook(book, data, overwrite) {
         if (fresh.length) { hit.aliases = [t(hit.aliases), ...fresh].filter(Boolean).join(', '); updated++; }
         if (overwrite) { hit.style = t(v.style) || hit.style; hit.words = t(v.words) || hit.words; updated++; }
     }
-    for (const g of data.glossary || []) {
-        const srcs = termSources(g), dst = t(g.dst);
-        if (!srcs.length || !dst) continue;
-        const low = new Set(srcs.map(x => x.toLowerCase()));
-        // Same thing: a shared source form, or the same rendering. One row keeps every form.
-        const hit = book.glossary.find(x => termSources(x).some(y => low.has(y.toLowerCase())))
-            || book.glossary.find(x => t(x.dst) === dst);
-        if (!hit) { book.glossary.push({ src: srcs.join(', '), dst }); added++; continue; }
-        const have = new Set(termSources(hit).map(y => y.toLowerCase()));
-        const fresh = srcs.filter(y => !have.has(y.toLowerCase()));
-        if (fresh.length) { hit.src = [...termSources(hit), ...fresh].join(', '); updated++; }
-        if (overwrite && t(hit.dst) !== dst) { hit.dst = dst; updated++; }
-    }
-    return { added, updated };
+    const result = mergeTerms(book.glossary, data.glossary || [], overwrite);
+    book.glossary = result.glossary;
+    return { added: added + result.added, updated: updated + result.updated };
 }
 
 /** The language the story is written in, read from the chat's recent replies, or the setting. */
@@ -135,12 +130,15 @@ async function runScan() {
     const chunks = await scanMaterial();
     const storyLang = scanStoryLang();
     if (!chunks.length) { toastr.info('고른 출처에 읽을 내용이 없어요.', 'Prism'); return false; }
-    let added = 0, failed = 0, lastError = '';
+    let added = 0, failed = 0, skipped = 0, lastError = '';
     for (let i = 0; i < chunks.length; i++) {
         if (chunks.length > 1) toastr.info(`${i + 1} / ${chunks.length} 읽는 중…`, 'Prism', { timeOut: 2500 });
         try {
             const reply = await callModel(s, [{ role: 'system', content: buildScanSystem(s.viewLang, s.scanPrompt, storyLang) }, { role: 'user', content: chunks[i] }], { maxTokens: Math.max(8000, Number(s.maxTokens) || 0) });
-            added += mergeBook(getBook(true), parseJsonObject(reply), false).added;
+            const data = parseJsonObject(reply);
+            const result = scanTerms(data.glossary);
+            skipped += result.skipped;
+            added += mergeBook(getBook(true), { ...data, glossary: result.terms }, false).added;
             save();
         } catch (e) {
             failed++;
@@ -148,6 +146,7 @@ async function runScan() {
         }
     }
     if (failed === chunks.length) { toastr.error(lastError, '수집 실패'); return false; }
+    if (skipped) toastr.warning(`원문 표기가 섞였거나 비어 있는 용어 ${skipped}줄은 저장하지 않았어요.`, 'Prism');
     toastr.success(`새 항목 ${added}개를 모았어요.` + (failed ? ` (${chunks.length}번 중 ${failed}번은 실패: ${lastError})` : ''), 'Prism');
     return true;
 }
@@ -179,6 +178,7 @@ export async function openBook(onChange = () => {}) {
         let body = '';
         if (view.tab === 'voices') {
             body = `<button class="menu_button pz-wide" data-add="voice"><i class="fa-solid fa-plus"></i> 말투 추가</button>`
+                + '<div class="pz-note">다른 이름은 이 인물의 말투를 찾을 때 써요. 호칭마다 어떻게 옮길지는 용어 탭에서 정해요.</div>'
                 + selBar(b.voices.map((_, i) => i), b.voices.length)
                 + (b.voices.length ? b.voices.map((v, i) => `
                 <div class="pz-vcard" data-i="${i}">
@@ -193,8 +193,8 @@ export async function openBook(onChange = () => {}) {
             const list = b.glossary.map((g, i) => ({ g, i })).filter(({ g }) => !f || g.src.toLowerCase().includes(f) || g.dst.toLowerCase().includes(f));
             body = `<div class="pz-row-inline"><input class="text_pole pz-filter" placeholder="검색" value="${esc(view.filter)}">
                 <button class="menu_button" data-add="term"><i class="fa-solid fa-plus"></i> 추가</button>
-                <button class="menu_button" data-compact title="번역이 같은 줄을 한 줄로 합쳐요 (예: Lü Bu, Lu Bu → 여포)"><i class="fa-solid fa-compress"></i> 같은 번역 합치기</button></div>
-                <div class="pz-note">원문 칸에 쉼표로 여러 표기를 적으면 한 줄로 함께 써요 (예: 陈宫, Chen Gong).</div>`
+                <button class="menu_button" data-compact title="같은 이름의 다른 표기만 선택해 주세요"><i class="fa-solid fa-compress"></i> 선택한 표기 합치기</button></div>
+                <div class="pz-note">같은 이름의 다른 표기만 쉼표로 묶어요(陈宫, 陳宮, Chen Gong → 진궁). 같은 인물이라도 본명·자·호칭은 줄을 나눠 주세요(陈宫 → 진궁, 陈公台 → 진공대, 公台 → 공대).</div>`
                 + selBar(list.map(x => x.i), b.glossary.length)
                 + (list.length ? list.map(({ g, i }) => `
                 <div class="pz-term" data-i="${i}">
@@ -340,7 +340,7 @@ export async function openBook(onChange = () => {}) {
             clearSel(); save(); await render(); return;
         }
         // Adding, deleting one row or merging moves the rows: start the selection over.
-        if (t.dataset.add || t.dataset.del || t.dataset.compact !== undefined) clearSel();
+        if (t.dataset.add || t.dataset.del) clearSel();
         if (t.dataset.add === 'voice') b.voices.unshift({ name: '', aliases: '', style: '', words: '' });
         else if (t.dataset.add === 'term') { view.filter = ''; b.glossary.unshift({ src: '', dst: '' }); }
         else if (t.dataset.del === 'voice') b.voices.splice(Number(t.dataset.i), 1);
@@ -348,9 +348,11 @@ export async function openBook(onChange = () => {}) {
         else if (t.dataset.del === 'example') b.examples.splice(Number(t.dataset.i), 1);
         else if (t.dataset.scanReset !== undefined) { s.scanPrompt = ''; view.scanOpen = true; }
         else if (t.dataset.compact !== undefined) {
-            const { glossary, merged } = compactGlossary(b.glossary);
+            const { glossary, merged } = compactGlossary(b.glossary, view.sel);
+            if (!merged) { toastr.info('번역이 같은 표기를 두 줄 이상 선택해 주세요.', 'Prism'); return; }
+            clearSel();
             b.glossary = glossary;
-            toastr.info(merged ? `${merged}줄을 합쳤어요.` : '합칠 줄이 없어요.', 'Prism');
+            toastr.info(`${merged + 1}줄을 한 줄로 합쳤어요.`, 'Prism');
         }
         else if (t.matches('.pz-go')) {
             view.busy = true; await render();
@@ -414,7 +416,7 @@ export async function importBook(file, onChange = () => {}) {
     try {
         const data = parseBookFile(await file.text());
         const c = ctx();
-        const r = await c.Popup.show.confirm('같은 항목이 이미 있으면?', '파일 내용으로 <b>갱신</b>할까요?<br><small>“새 항목만”을 누르면 기존 항목은 그대로 둬요.</small>', { okButton: '갱신', cancelButton: '새 항목만' });
+        const r = await c.Popup.show.confirm('같은 항목이 이미 있으면?', '파일 내용으로 <b>갱신</b>할까요?<br><small>갱신하면 원문이 일치하는 표기만 파일에 맞춰 다시 묶어요. “새 항목만”은 기존 번역을 유지해요.</small>', { okButton: '갱신', cancelButton: '새 항목만' });
         if (r === null || r === undefined) return;
         const { added, updated } = mergeBook(getBook(true), data, r === c.POPUP_RESULT.AFFIRMATIVE);
         save();
