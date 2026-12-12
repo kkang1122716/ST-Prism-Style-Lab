@@ -82,8 +82,8 @@ export function rerender(id) {
     const c = ctx();
     const m = c.chat[id];
     if (!m) return;
+    hideOriginal(mesEl(id)[0]);
     c.updateMessageBlock(id, m);
-    mesEl(id).removeClass('pz-orig-view');
     decorate(id);
     announceRendered(id, m);
 }
@@ -144,6 +144,7 @@ function placeButtons(el, s = S(), html = s.enabled ? buttonsHtml(s) : '') {
 
 export function refreshButtons() {
     const s = S(), html = s.enabled ? buttonsHtml(s) : '';
+    if (!s.enabled || s.btns?.tr === false) document.querySelectorAll('#chat .mes.pz-orig-view').forEach(hideOriginal);
     placeButtons($('#message_template .mes'), s, html);
     $('#chat .mes').each((_, e) => placeButtons($(e), s, html));
 }
@@ -158,7 +159,6 @@ async function onButton(ev) {
     closeFloating();
     if (act === 'tr') {
         if (jobs.has(id)) cancelMessage(id);
-        else if (prismOf(m)?.p) translateMessage(id);              // finish a partial translation
         else if (isOurs(m) || isForeign(m)) toggleOriginal(id);
         else translateMessage(id);
     } else if (act === 'redo') {
@@ -172,15 +172,48 @@ async function onButton(ev) {
     }
 }
 
-/** Show the original or the translation of a whole message on screen only (nothing saved). */
+// Leave SillyTavern's display_text and translated DOM intact. Re-emitting a
+// rendered event on a view switch can make listeners repaint the translation.
+function hideOriginal(node) {
+    if (!node?.classList.contains('pz-orig-view')) return;
+    node.querySelector('.pz-source-view')?.remove();
+    node.classList.remove('pz-orig-view');
+    node.querySelector('.pz-btn-tr')?.setAttribute('aria-pressed', 'false');
+}
+
 function toggleOriginal(id) {
-    const c = ctx();
-    const m = c.chat[id];
-    const el = mesEl(id);
-    if (el.hasClass('pz-orig-view')) { rerender(id); return; }
-    el.find('.mes_text').html(c.messageFormatting(m.mes, m.name, m.is_system, m.is_user, id));
-    el.addClass('pz-orig-view');
-    announceRendered(id, m);
+    const c = ctx(), m = c.chat[id];
+    const node = mesEl(id)[0];
+    const text = node?.querySelector('.mes_text');
+    if (!text || text.querySelector('.edit_textarea')) return;
+    if (node.classList.contains('pz-orig-view')) {
+        hideOriginal(node);
+        return;
+    }
+    const view = document.createElement('div');
+    view.className = 'pz-source-view';
+    const content = document.createElement('div');
+    // The host substitutes macros by mutating chat[0] when formatting greeting 0.
+    const source = id === 0 ? (c.substituteParams?.(m.mes, undefined, m.name) ?? m.mes) : m.mes;
+    content.innerHTML = c.messageFormatting(source, m.name, m.is_system, m.is_user, id || undefined);
+    if (!content.textContent.trim() && !content.children.length) content.textContent = source;
+    view.append(content);
+    if (prismOf(m)?.p) {
+        const finish = document.createElement('button');
+        finish.type = 'button';
+        finish.className = 'pz-act';
+        finish.textContent = '전체 번역 요청';
+        finish.onclick = ev => {
+            ev.stopPropagation();
+            if (ctx().chat[id] !== m || jobs.has(id)) return;
+            hideOriginal(node);
+            translateMessage(id);
+        };
+        view.append(finish);
+    }
+    text.after(view);
+    node.classList.add('pz-orig-view');
+    node.querySelector('.pz-btn-tr')?.setAttribute('aria-pressed', 'true');
 }
 
 /* ------------------------------------------------------------------ */
@@ -788,6 +821,7 @@ function onRendered(id, type) {
     const m = ctx().chat[id];
     decorate(id);
     if (!m) return;
+    if (jobs.get(id)?.source === m.mes) return;     // duplicate render while the first request is in flight
     if (isOurs(m) || isForeign(m)) return;          // never touch an existing translation
     if (isStale(m)) {                                // Prism's translation of an older text
         if (!m.extra.display_text) { delete m.extra.prism; }
@@ -812,7 +846,11 @@ function onUpdated(id) {
         else cancelMessage(id);
         return;
     }
-    if (isOurs(m)) { rerender(id); return; }        // ST re-rendered the source after an edit
+    if (isOurs(m)) {
+        if (!mesEl(id).hasClass('pz-orig-view')) rerender(id);
+        return;
+    }
+    hideOriginal(mesEl(id)[0]);
     if (!isStale(m)) { decorate(id); return; }      // untranslated, or another extension's
     dropTranslation(m);
     rerender(id);
@@ -824,6 +862,7 @@ export function registerChat() {
     placeButtons($('#message_template .mes'));
     $('#chat')
         .on('click', '.pz-btn', onButton)
+        .on('click', '.mes_edit', function () { hideOriginal(this.closest('.mes')); })
         .on('click', '.mes_text', onTextTap)
         .on('scroll', closeFloating);
     $(document).on('click', '.pz-bubble, .pz-chip', onFloatingClick);
@@ -835,9 +874,13 @@ export function registerChat() {
     eventSource.on(E.CHARACTER_MESSAGE_RENDERED, onRendered);
     eventSource.on(E.USER_MESSAGE_RENDERED, (id) => onRendered(id, 'user'));
     eventSource.on(E.MESSAGE_UPDATED, onUpdated);
-    eventSource.on(E.MESSAGE_SWIPED, (id) => setTimeout(() => decorate(Number(id)), 0));
+    eventSource.on(E.MESSAGE_SWIPED, (id) => {
+        hideOriginal(mesEl(Number(id))[0]);
+        setTimeout(() => decorate(Number(id)), 0);
+    });
     eventSource.on(E.MORE_MESSAGES_LOADED, () => decorateAll());
     eventSource.on(E.CHAT_CHANGED, () => {
+        document.querySelectorAll('#chat .mes.pz-orig-view').forEach(hideOriginal);
         cancelAll('chat-changed');
         closeFloating();
         setTimeout(decorateAll, 0);

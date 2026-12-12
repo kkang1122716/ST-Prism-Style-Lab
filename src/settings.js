@@ -1,11 +1,10 @@
 import { popupSurface } from './surface.js';
 import { renderStyles } from './styles.js';
-import { currentStyle } from './core.js';
+import { currentStyle, translationTargets, requestGroups, storyLangOf } from './core.js';
 // Settings drawer and the prompt preview. The voice & glossary manager is in book.js.
 
 import { LANGS, LANG_LABEL, PROMPT_VARS, lintPrompt, TASK_RULES, formatRules, NOTES_RULES, CLASSIC_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
-import { segmentize, tidy } from '../lib/segment.js';
-import { isInLanguage } from '../lib/lang.js';
+import { tidy } from '../lib/segment.js';
 import { callModel, listProfiles } from '../lib/api.js';
 import { cacheCount, cacheClear } from '../lib/cache.js';
 import { textIsLight } from '../lib/color.js';
@@ -35,6 +34,12 @@ const TABS = [
     ['prompt', 'fa-scroll', '프롬프트', 'prompt'],
     ['store', 'fa-database', '저장', 'store'],
 ];
+const fontPicker = (key, label, min, max, initial) => `
+    <label class="pz-field"><span>${label}</span>
+    <select class="text_pole" data-k="${key}" data-type="number">
+    ${Array.from({ length: max - min + 1 }, (_, i) => min + i).map(px =>
+        `<option value="${px}">${px}px${px === initial ? ' (기본)' : ''}</option>`).join('')}
+    </select></label>`;
 const THEMES = { glass: '유리', soft: '소프트', flat: '맑은 면' };
 const MODES = { auto: '자동', light: '밝게', dark: '어둡게' };
 const LOGO = `<svg class="pz-logo" viewBox="0 0 44 28" fill="none" aria-hidden="true"><path d="M1 15.5H14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M10 24L18 4L26 24Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><g stroke-width="2.1" stroke-linecap="round"><path d="M22.5 14L43 5" stroke="#FF6B6B"/><path d="M22.8 14.6L43 9.5" stroke="#FF9F43"/><path d="M23 15.2L43 14" stroke="#F5C518"/><path d="M23 15.8L43 18.5" stroke="#3CC872"/><path d="M22.8 16.4L43 23" stroke="#3D9BFF"/><path d="M22.5 17L43 27" stroke="#8E6CFF"/></g></svg>`;
@@ -117,7 +122,13 @@ function html() {
           <textarea class="text_pole" rows="2" data-k="readerNotes" placeholder="예: 대사는 반말 유지, 효과음은 한국식으로"></textarea></label>
       `) + BOOK)}
 
-      ${pane('view', sec('read', 'fa-hand-pointer', '읽기 · 문단 탭', `
+      ${pane('view', sec('type', 'fa-text-height', '글자 크기', `
+        <div class="pz-grid2">
+          ${fontPicker('uiFontSize', '본문', 12, 20, 14)}
+          ${fontPicker('uiCaptionSize', '설명', 11, 18, 13)}
+        </div>
+        <div class="pz-note">Prism 설정과 팝업에만 적용돼요. 채팅 글자 크기는 그대로예요.</div>
+      `) + sec('read', 'fa-hand-pointer', '읽기 · 문단 탭', `
         ${tog('tapOriginal', '번역된 문단을 누르면 원문 보기')}
         <div class="pz-sub">원문 보는 방식</div>
         ${seg('origMode', 'pz_orig', [['below', '아래에 펼치기', 'fa-arrow-down-short-wide'], ['bubble', '말풍선', 'fa-comment'], ['replace', '그 문단만 바꾸기', 'fa-right-left']])}
@@ -163,7 +174,7 @@ function html() {
             <option value="5000">5,000자씩 (기본)</option>
             <option value="10000">10,000자씩</option>
             <option value="20000">20,000자씩</option>
-            <option value="0">나눠 보내지 않기 (한 메시지 = 한 요청)</option>
+            <option value="0">나눠 보내지 않기</option>
           </select></label>
         <div class="pz-note" id="pz_batch_note"></div>
         <div class="pz-grid2">
@@ -277,7 +288,7 @@ function derived() {
     const whole = Number(s.batchChars) === 0;
     $('#pz_batch_note').toggleClass('warn', whole).text(whole
         ? '긴 메시지도 한 번에 보내요. 답이 “최대 응답 토큰”에 걸리면 뒤쪽이 잘려서 그 줄들만 다시 요청해요. 긴 메시지를 자주 번역한다면 최대 응답 토큰을 넉넉히(예: 8000 이상) 올려 두세요.'
-        : '보통 메시지 하나가 요청 하나예요. 너무 길게 한 번에 보내면 뒤쪽 번역이 성기어지고 답이 잘리기 쉬워서 나눠 보내요.');
+        : '글자 수나 줄 수가 한도를 넘으면 나눠 보내요. 프롬프트 탭의 전송 내용 미리보기에서 예상 횟수를 확인하세요.');
     $('#pz_pm_note').text(s.promptMode === 'preset'
         ? '채팅 완성(Chat Completion) 프리셋에서 켜 둔 프롬프트(메인·탈옥·커스텀 등)를 번역 프롬프트 앞에 붙여요. 채팅 기록·캐릭터 카드는 보내지 않아요.'
         : '번역 프롬프트만 보내요. 내 프리셋·캐릭터 카드·채팅 기록은 들어가지 않아요.');
@@ -307,6 +318,8 @@ function derived() {
 function applyUiTheme() {
     const el = document.getElementById('pz_settings');
     if (!el) return;
+    el.style.setProperty('--pz-label', S().uiFontSize + 'px');
+    el.style.setProperty('--pz-caption', S().uiCaptionSize + 'px');
     const t = THEMES[S().uiTheme] ? S().uiTheme : 'glass';
     const mode = S().uiMode;
     const dark = mode === 'dark' ? true : mode === 'light' ? false
@@ -540,13 +553,22 @@ async function openPreview() {
     const render = (id) => {
         const m = c.chat[id];
         if (!m) { root.querySelector('.pz-rows').innerHTML = '<div class="pz-empty">메시지가 없어요.</div>'; return; }
-        const sg = segmentize(m.mes);
-        const bodies = sg.slots.map(x => x.body).filter(b => !(s.skipSameLang && isInLanguage(b, s.viewLang) === true));
-        if (!bodies.length) { root.querySelector('.pz-rows').innerHTML = '<div class="pz-empty">보낼 문장이 없어요 (이미 보는 언어이거나 빈 메시지).</div>'; return; }
-        const msgs = buildMessages({ source: m.mes, from: s.storyLang, to: s.viewLang, nuance: currentStyle(), speaker: m.name, mesId: id, batchBodies: bodies });
-        const total = msgs.reduce((a, x) => a + x.content.length, 0);
-        root.querySelector('.pz-rows').innerHTML = `<div class="pz-note">메시지 #${id} 기준 · ${msgs.length}개 블록 · 약 ${total.toLocaleString()}자. 캐시에 있는 줄은 실제로는 빠져요.</div>`
-            + msgs.map(x => `<div class="pz-msg"><div class="pz-msg-role pz-role-${esc(x.role)}">${esc(x.role)}</div><pre>${esc(x.content)}</pre></div>`).join('');
+        const { bodies, targets } = translationTargets(m.mes, s.viewLang);
+        const groups = requestGroups(bodies, targets);
+        const rows = root.querySelector('.pz-rows');
+        if (!groups.length) { rows.textContent = '보낼 문장이 없어요 (이미 보는 언어이거나 빈 메시지).'; return; }
+        const from = storyLangOf(m.mes), nuance = currentStyle();
+        const summary = `<div class="pz-note"><b>메시지 #${id} · 재번역 예상 ${groups.length}회</b>
+            <br>캐시를 쓰면 줄어들 수 있고 누락된 줄은 한 번 더 요청해요.
+            ${s.polish ? '다듬기가 켜져 있어 초벌 이후 추가 요청이 발생해요.' : '다듬기 꺼짐'}</div>`;
+        rows.innerHTML = summary + groups.map((indices, i) => {
+            const batchBodies = indices.map(k => bodies[k]);
+            const msgs = buildMessages({ source: m.mes, from, to: s.viewLang, nuance, speaker: m.name, mesId: id, batchBodies });
+            const chars = batchBodies.reduce((n, line) => n + line.length, 0);
+            return `<details ${i === 0 ? 'open' : ''}><summary>요청 ${i + 1} · 본문 ${chars.toLocaleString()}자 · ${indices.length}줄</summary>`
+                + msgs.map(x => `<div class="pz-msg"><div class="pz-msg-role pz-role-${esc(x.role)}">${esc(x.role)}</div><pre>${esc(x.content)}</pre></div>`).join('')
+                + '</details>';
+        }).join('');
     };
     root.innerHTML = `
         <div class="pz-pop-head"><i class="fa-solid fa-eye"></i><div><b>전송 내용 미리보기</b><small>지금 설정으로 이 메시지를 번역할 때 모델에 가는 내용이에요</small></div></div>

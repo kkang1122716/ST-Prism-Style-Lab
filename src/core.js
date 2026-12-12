@@ -42,6 +42,7 @@ export const DEFAULTS = Object.freeze({
     notePlace: 'end',           // 'end': numbered across the message and listed at its end; 'line': under each line
     classicRead: true,          // classical idioms and verses: read aloud in hanja sound, meaning in a note
     // reading
+    uiFontSize: 14, uiCaptionSize: 13,
     uiTheme: 'glass',           // settings panel look: glass | soft | flat
     uiMode: 'auto',             // settings panel brightness: auto (follows the SillyTavern theme) | light | dark
     tapOriginal: true,
@@ -397,6 +398,30 @@ export function looksLikeRefusal(text) {
     return /\b(I can(?:not|'t)|I'm (?:sorry|unable)|I am (?:sorry|unable)|I won't|cannot (?:assist|help|translate)|as an AI)\b|죄송|도와드릴 수 없|번역할 수 없|申し訳|できません|抱歉|无法/i.test(String(text));
 }
 
+// Preview and execution use the same language filter and slot boundaries.
+export function translationTargets(source, to, only) {
+    const seg = segmentize(source);
+    const bodies = seg.slots.map(x => x.body);
+    let targets = (only ?? bodies.map((_, k) => k)).filter(k => k >= 0 && k < bodies.length);
+    let same = 0;
+
+    if (S().skipSameLang) {
+        // A line too short to judge (an image, a name, "응.") follows the whole message.
+        const whole = isInLanguage(source, to);
+        targets = targets.filter(k => {
+            const v = isInLanguage(bodies[k], to);
+            if (v === true || (v === null && whole === true)) { same++; return false; }
+            return true;
+        });
+    }
+    return { seg, bodies, targets, same };
+}
+
+export function requestGroups(bodies, targets) {
+    const lim = batchLimits();
+    return batches(targets.map(k => bodies[k]), lim.chars, lim.count).map(g => g.map(j => targets[j]));
+}
+
 /**
  * Translate the slots of a text. Earlier translations of the same text are never sent, so
  * every run is independent.
@@ -409,21 +434,9 @@ export function looksLikeRefusal(text) {
  */
 export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, fresh = false, notes = notesOn() } = {}) {
     const s = S();
-    const seg = segmentize(source);
-    const bodies = seg.slots.map(x => x.body);
+    const { seg, bodies, same, targets: eligible } = translationTargets(source, to, only);
     const out = new Array(bodies.length).fill(null);
-    let targets = (only ?? bodies.map((_, k) => k)).filter(k => k >= 0 && k < bodies.length);
-    let same = 0;
-
-    if (s.skipSameLang) {
-        // A line too short to judge (an image, a name, "응.") follows the whole message.
-        const whole = isInLanguage(source, to);
-        targets = targets.filter(k => {
-            const v = isInLanguage(bodies[k], to);
-            if (v === true || (v === null && whole === true)) { same++; return false; }
-            return true;
-        });
-    }
+    let targets = eligible;
     if (s.cacheOn && !fresh) {
         const left = [];
         for (const k of targets) {
@@ -433,8 +446,7 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
         targets = left;
     }
 
-    const lim = batchLimits();
-    const groups = batches(targets.map(k => bodies[k]), lim.chars, lim.count).map(g => g.map(j => targets[j]));
+    const groups = requestGroups(bodies, targets);
     let done = 0;
     let refusal = '';
     onStep?.(0, groups.length);

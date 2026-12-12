@@ -96,8 +96,11 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
 .mes.pz-foreign .pz-btn-redo { display: inline-block !important; }
 .mes:not(.pz-has-alt) .pz-btn-versions { opacity: .55; }
 .mes.pz-busy .pz-btn-tr::before { content: "\f00d"; }
-.mes.pz-orig-view .mes_text { position: relative; }
-.mes.pz-orig-view .mes_text::before { content: "원문"; display: inline-block; margin-bottom: 4px; padding: 1px 8px; border-radius: 99px; font-size: .72em; background: color-mix(in srgb, var(--pz-accent) 25%, transparent); }
+.mes.pz-orig-view .mes_text:has(+ .pz-source-view) { display: none !important; }
+.mes .pz-source-view { overflow-wrap: anywhere; line-height: 1.55; user-select: text; }
+.mes .pz-source-view img { max-width: 100%; }
+.mes .pz-source-view > .pz-act { margin-top: 8px; }
+.mes .pz-source-view::before { content: "원문"; display: inline-block; margin-bottom: 4px; padding: 1px 8px; border-radius: 99px; font-size: .72em; background: color-mix(in srgb, var(--pz-accent) 25%, transparent); }
 
 .pz-orig, .pz-bubble {
     font-size: .92em; line-height: 1.55; font-style: normal;
@@ -262,10 +265,10 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
     padding: 14px; border-radius: 16px;
     background: var(--pz-card); border: 1px solid var(--pz-card-bd); box-shadow: var(--pz-card-sh);
 }
-#pz_settings .pz-hero > .pz-tog b { font-size: 18px; }
+#pz_settings .pz-hero > .pz-tog b { font-size: var(--pz-title); }
 #pz_settings .pz-sec-h { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 1em; font-weight: 700; }
 #pz_settings .pz-sec-h > i { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 10px; background: var(--pz-well); box-shadow: var(--pz-well-sh); color: var(--pz-accent); font-size: .9em; }
-#pz_settings .pz-sec-h > span { flex: none; }
+#pz_settings .pz-sec-h > span { flex: 0 1 auto; }
 #pz_settings .pz-sec-h > small { flex: 1; min-width: 0; text-align: right; font-weight: 400; font-size: .8em; color: var(--pz-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #pz_settings .pz-sec-body { display: flex; flex-direction: column; gap: 10px; }
 
@@ -438,16 +441,16 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
 
 /* A compact desktop header, with language controls above the tiles on phones. */
 #pz_settings .pz-shell, .pz-pop {
-    font: 400 16px/1.5 var(--pz-ui-font);
+    font: 400 var(--pz-label)/1.5 var(--pz-ui-font);
     text-shadow: none; word-break: keep-all; overflow-wrap: anywhere;
 }
 #pz_settings .pz-shell *, .pz-pop * { box-sizing: border-box; min-width: 0; }
 #pz_settings .pz-hero { gap: 6px; }
 #pz_settings .pz-brand { flex-wrap: wrap; gap: 6px; }
-#pz_settings .pz-brand small { color: var(--pz-muted); font-size: 14px; }
+#pz_settings .pz-brand small { color: var(--pz-muted); font-size: var(--pz-caption); }
 #pz_settings .pz-overview { display: flex; flex-wrap: wrap; gap: 6px; }
 #pz_settings .pz-overview span {
-    font-size: 14px; font-weight: 600; padding: 4px 9px;
+    font-size: var(--pz-caption); font-weight: 600; padding: 4px 9px;
     background: var(--pz-well); border-radius: 99px;
 }
 #pz_quick:empty { display: none; }
@@ -458,7 +461,7 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
 .pz-pop :is(.pz-tog, .pz-seg span, select, .menu_button, .pz-pill, .pz-cand, .pz-link) { min-height: 44px; }
 :is(#pz_settings, .pz-pop) .pz-seg span { justify-content: center; }
 :is(#pz_settings, .pz-pop) :is(.pz-note, .pz-sub, .pz-tog-text small, .pz-src, .pz-pop-head small, .pz-check small) {
-    font-size: 14px; line-height: 1.5;
+    font-size: var(--pz-caption); line-height: 1.5;
 }
 :is(#pz_settings, .pz-pop) .text_pole { font: inherit; max-width: 100%; padding: 8px; }
 #pz_settings .pz-shell .pz-field:not(.pz-inline-field) .text_pole { width: 100%; }
@@ -483,14 +486,14 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
     #pz_settings .pz-tab-ic { display: none; }
     #pz_settings .pz-tab { justify-content: center; }
     #pz_settings .pz-tabs { gap: 2px; }
-    #pz_settings .pz-tab b { font-size: 14px; }
+    #pz_settings .pz-tab b { font-size: var(--pz-caption); }
 }
 @media (max-width: 768px) {
     #pz_settings .pz-overview { display: none; }
     #pz_settings .pz-tab { flex-direction: column; align-items: flex-start; text-align: left; }
     #pz_settings .pz-tab-text { width: 100%; }
     #pz_settings .pz-hero { padding: 12px; }
-    #pz_settings .pz-tab-text small { font-size: 14px; }
+    #pz_settings .pz-tab-text small { font-size: var(--pz-caption); }
     #pz_settings .pz-tabs { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
 
@@ -501,7 +504,7 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
     box-sizing: border-box; width: 100%;
 }
 .pz-pop .pz-pop-head { border: 0; padding: 0; align-items: center; }
-.pz-pop .pz-pop-head b { font-size: 18px; }
+.pz-pop .pz-pop-head b { font-size: var(--pz-title); }
 .pz-pop :is(.pz-row, .pz-vcard, .pz-msg, .pz-toolbar, .pz-book-body) {
     background: var(--pz-card); border: 1px solid var(--pz-card-bd);
     border-radius: 14px; box-shadow: var(--pz-card-sh); padding: 14px;
@@ -523,7 +526,7 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
 .pz-pop .pz-toolbar .menu_button { white-space: nowrap; }
 :is(#pz_settings, .pz-pop) .pz-toolbar .pz-add { background: var(--pz-accent); color: var(--pz-solid); font-weight: 650; }
 .pz-pop .pz-seg input:checked + span { background: var(--pz-chip); color: var(--pz-text); }
-.pz-pop :is(.pz-pill, .pz-check, .pz-link) { font-size: 14px; }
+.pz-pop :is(.pz-pill, .pz-check, .pz-link) { font-size: var(--pz-caption); }
 .pz-pop .pz-book-body { gap: 12px; }
 .pz-pop .pz-ed { color: var(--pz-text); background: var(--pz-well); border-radius: 10px; }
 @container (max-width: 490px) {
@@ -550,9 +553,9 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
 /* Keep host theme fonts out of the panel without overriding icon fonts or chat. */
 :is(#pz_settings, .pz-pop) {
     --pz-ui-font: "Prism UI", Pretendard, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
-    --pz-caption: 14px;
-    --pz-label: 16px;
-    --pz-title: 18px;
+    --pz-caption: 13px;
+    --pz-label: 14px;
+    --pz-title: calc(var(--pz-label) + 2px);
     letter-spacing: -.015em;
 }
 :is(#pz_settings, .pz-pop) :is(.pz-brand, h4, label, span, b, small, input, textarea, select, option, button, summary, .pz-ed, .pz-note, .pz-src):not([class*="fa-"]) {
@@ -565,12 +568,12 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
     font-weight: 700;
     line-height: 1.35;
 }
-:is(#pz_settings, .pz-pop) :is(.pz-tog-text, .pz-field > span, .pz-style-group b, .pz-sub, summary) {
+:is(#pz_settings, .pz-pop) :is(.pz-tog-text, .pz-field > span, .pz-style-group b, .pz-sub, summary, .pz-ed, .pz-cand, .pz-txt) {
     font-size: var(--pz-label);
     font-weight: 550;
     line-height: 1.45;
 }
-:is(#pz_settings, .pz-pop) :is(.pz-tog-text small, .pz-brand small, .pz-sec-h > small, .pz-field small, .pz-note, .pz-src, .pz-pop-head small, .pz-var-help, .pz-order, .pz-entry small) {
+:is(#pz_settings, .pz-pop) :is(.pz-tog-text small, .pz-brand small, .pz-sec-h > small, .pz-field small, .pz-note, .pz-src, .pz-pop-head small, .pz-var-help, .pz-order, .pz-entry small, .pz-style-editor small, .pz-msg pre) {
     font-size: var(--pz-caption);
     font-weight: 400;
     line-height: 1.5;
