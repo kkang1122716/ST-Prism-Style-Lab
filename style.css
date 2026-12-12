@@ -588,3 +588,10 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
 #pz_settings .pz-tog-text { gap: 3px; }
 #pz_settings .pz-brand { font-size: var(--pz-label); }
 #pz_settings .pz-brand b { font-size: var(--pz-title); font-weight: 700; }
+
+.pz-versions .pz-review-note {
+    font-size: var(--pz-caption); color: var(--pz-muted); line-height: 1.6;
+    background: var(--pz-well); padding: 10px 12px; border-radius: 12px; overflow-wrap: anywhere;
+}
+.pz-versions .pz-review-note strong, .pz-versions .pz-change-count { color: var(--pz-text); font-weight: 600; }
+.pz-versions .pz-cand .pz-ai-tag { box-shadow: inset 0 0 0 1px var(--pz-accent); width: auto; white-space: nowrap; }

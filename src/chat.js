@@ -4,13 +4,12 @@ import { currentStyle } from './core.js';
 // Everything that happens inside the chat: message buttons, paragraph taps, the version
 // picker, the manual editor, input-box translation and SillyTavern event handling.
 
-import { segmentize, assemble, extractBodies, diffWords, plain, tokenize, repairEdit, parseNumbered, tidy, batches } from '../lib/segment.js';
-import { buildMergeSystem, buildMergeUser, characterGuidance } from '../lib/prompt.js';
+import { segmentize, assemble, diffWords, plain, tokenize, repairEdit } from '../lib/segment.js';
+import { reviewFor, reviewMatches, reviewGroups, recommend } from './recommend.js';
 import { withoutNotes, gatherFootnotes } from '../lib/notes.js';
-import { callModel } from '../lib/api.js';
 import {
-    ctx, S, esc, jobs, hooks, isOurs, isForeign, isStale, prismOf, versionsOf, currentBodies,
-    storeTranslation, dropTranslation, translateMessage, translateSlots, rememberBodies, withSlot,
+    ctx, S, esc, jobs, hooks, isOurs, isForeign, isStale, prismOf, currentBodies,
+    storeTranslation, dropTranslation, translateMessage, translateSlots, rememberBodies,
     cancelMessage, cancelAll, storyLangOf, getBook, save, autoOn, editRetranslate, chatAuto, setChatAuto, inChat,
 } from './core.js';
 
@@ -509,15 +508,23 @@ export async function openVersions(id) {
 
     const source = m.mes;
     const seg = segmentize(source);
-    const st = { chosen: null, ai: null, showSame: false, editing: new Map(), busy: false, newNuance: '' };
-    let versions = [];
-    const load = () => {
-        versions = versionsOf(c.chat[id]).map(v => ({ ...v, b: extractBodies(seg, v.t) })).filter(v => v.b);
-        if (!st.chosen) st.chosen = versions[0]?.b.slice() || seg.slots.map(x => x.body);
-    };
-    load();
-
+    let st = reviewFor(m, seg);
+    let adding = false;
     const root = popupSurface('versions');
+    const countChanges = () => st.chosen.filter((text, k) => text !== st.versions[0]?.b[k]).length;
+    const progress = () => {
+        const el = root.querySelector?.('.pz-review-progress');
+        if (el && st.run) el.textContent = `AI 추천 중 · 요청 ${st.run.done}/${st.run.total} 완료. 닫아도 계속 진행돼요.`;
+    };
+    const updateCount = () => {
+        const el = root.querySelector?.('.pz-change-count');
+        if (!el) return;
+        const manual = [...st.manual].filter(k => st.ai[k]);
+        const agreed = manual.filter(k => st.ai[k] === st.chosen[k]).length;
+        const match = manual.length ? `직접 선택한 문단 중 AI와 일치 ${agreed}/${manual.length}개 · ` : '';
+        const changed = countChanges();
+        el.textContent = match + (changed ? `적용하면 ${changed}개 문단이 바뀌어요.` : '현재 번역과 같아 변경할 문단이 없어요.');
+    };
 
     const candidates = (k) => {
         const list = [];
@@ -526,15 +533,23 @@ export async function openVersions(id) {
             const hit = list.find(x => x.text === text);
             if (hit) hit.tags.push(tag); else list.push({ text, tags: [tag] });
         };
-        versions.forEach((v, i) => add(v.b[k], LETTER(i)));
+        st.versions.forEach((v, i) => add(v.b[k], LETTER(i)));
         if (st.ai?.[k]) add(st.ai[k], 'AI');
         return list;
     };
 
     const render = () => {
+        const { versions, run, items } = st;
+        const busy = adding || run?.running;
+        const count = Object.keys(st.ai).length;
+        const same = items.filter(it => st.ai[it.k] && st.ai[it.k] === versions[0]?.b[it.k]).length;
+        const remaining = items.length - count;
+        const prefer = { natural: '자연스러운 쪽', literal: '원문에 가까운 쪽' }[S().mergePrefer] || '추가 기준 없음';
+        const action = count && remaining ? '빠진 문단 추천' : count ? '다시 추천' : 'AI 추천';
+        const requests = reviewGroups(st).length;
         const diff = seg.slots.filter((_, k) => candidates(k).length > 1).length;
         const legend = versions.map((v, i) => `<button class="pz-pill" data-all="${i}"><b>${LETTER(i)}</b>${esc(v.label)} · ${esc(v.style?.name || nuanceName(v.n))}</button>`).join('')
-            + (st.ai ? '<button class="pz-pill" data-all="ai"><b>AI</b>추천</button>' : '');
+            + (count ? '<button class="pz-pill" data-all="ai"><b>AI</b>추천 전체 선택</button>' : '');
         const opts = [`<option value="">현재 설정 · ${esc(currentStyle().name)}</option>`, ...Object.entries(library(S())).map(([id, r]) =>
             `<option value="${esc(id)}" ${id === st.newNuance ? 'selected' : ''}>${esc(r.name)}</option>`)].join('');
         const rows = seg.slots.map((slot, k) => {
@@ -545,7 +560,7 @@ export async function openVersions(id) {
             const body = st.editing.has(k)
                 ? `<textarea class="text_pole pz-edit-area" data-k="${k}" rows="3">${esc(chosen)}</textarea>`
                 : cands.map((x, ci) => `<button class="pz-cand ${x.text === chosen ? 'on' : ''}" data-k="${k}" data-text="${esc(x.text)}">
-                    <span class="pz-tag">${x.tags.join('·')}</span><span class="pz-txt">${ci === 0 ? esc(pretty(x.text)) : marked(cands[0].text, x.text)}</span></button>`).join('')
+                    <span class="pz-tag${x.tags.includes('AI') ? ' pz-ai-tag' : ''}">${x.tags.join('·')}</span><span class="pz-txt">${ci === 0 ? esc(pretty(x.text)) : marked(cands[0].text, x.text)}</span></button>`).join('')
                   + (custom ? `<div class="pz-cand on pz-custom"><span class="pz-tag">수정</span><span class="pz-txt">${esc(pretty(chosen))}</span></div>` : '');
             return `<div class="pz-row">
                 <div class="pz-src"><span class="pz-num">${k + 1}</span>${esc(slot.body)}</div>
@@ -557,20 +572,35 @@ export async function openVersions(id) {
             <div class="pz-pop-head"><i class="fa-solid fa-layer-group"></i><div><b>번역본 모아보기</b><small>문단마다 마음에 드는 번역을 누른 뒤 “적용”. <mark class="pz-diff">표시</mark>는 첫 후보와 달라진 곳</small></div></div>
             <div class="pz-pills">${legend}</div>
             <div class="pz-toolbar">
-                <button class="menu_button pz-ai" ${versions.length < 2 || st.busy ? 'disabled' : ''}><i class="fa-solid fa-wand-magic-sparkles"></i> AI 추천</button>
+                <button class="menu_button pz-ai" ${!requests || busy ? 'disabled' : ''}><i class="fa-solid fa-wand-magic-sparkles"></i> ${run?.running ? '추천 중…' : action}</button>
                 <span class="pz-newver"><select class="text_pole pz-nuance" aria-label="새 번역본 스타일">${opts}</select>
-                <button class="menu_button pz-add" ${st.busy ? 'disabled' : ''}><i class="fa-solid fa-plus"></i> 새 번역본</button></span>
+                <button class="menu_button pz-add" ${busy ? 'disabled' : ''}><i class="fa-solid fa-plus"></i> 새 번역본</button></span>
             </div>
             <label class="pz-check"><input type="checkbox" class="pz-same" ${st.showSame ? 'checked' : ''}> 같은 문단도 보기 <small>(다른 문단 ${diff} / 전체 ${seg.slots.length})</small></label>
-            ${st.busy ? '<div class="pz-busy-line"><i class="fa-solid fa-spinner fa-spin"></i> 작업 중…</div>' : ''}
+            <div class="pz-review-note" role="status">
+                ${run && !run.running ? `<strong>추천 ${count}/${items.length}개 · 현재 번역과 같음 ${same}개 · 다름 ${count - same}개</strong>
+                ${remaining ? '<div>추천을 받지 못한 문단은 기존 선택을 유지했어요.</div>' : ''}` : ''}
+                ${adding ? '새 번역본을 만드는 중…' : run?.running ? '<strong class="pz-review-progress"></strong>'
+                : requests ? `<div>‘${action}’ 버튼을 누르면 ${remaining || items.length}개 문단에 요청 ${requests}회</div>
+                    <div>원문의 뜻과 인물 말투 우선 · 동점 시 ${prefer}</div>`
+                : '역주를 제외한 본문이 다른 후보가 있어야 AI가 추천할 수 있어요.'}
+                ${requests ? '<div>직접 고른 문단은 유지하고 나머지는 AI 추천을 선택해요. ‘적용’을 눌러야 저장돼요.</div>' : ''}
+                <div class="pz-change-count"></div>
+            </div>
             <div class="pz-rows">${rows || '<div class="pz-empty">모든 버전이 같아요. 위에서 새 버전을 만들어 비교해 보세요.</div>'}</div>`;
+        if (run?.running) progress();
+        updateCount();
     };
+    const view = { render, progress };
+    st.view = view;
 
     root.addEventListener('click', async (ev) => {
         const t = ev.target.closest('button, input');
         if (!t) return;
         if (t.matches('.pz-cand')) {
             st.chosen[Number(t.dataset.k)] = t.dataset.text;
+            st.manual.add(Number(t.dataset.k));
+            updateCount();
             const row = t.parentElement;
             row.querySelector('.pz-custom')?.remove();
             row.querySelector('.on')?.classList.remove('on');
@@ -578,9 +608,13 @@ export async function openVersions(id) {
             return;
         } else if (t.matches('.pz-pill')) {
             seg.slots.forEach((_, k) => {
-                const pick = t.dataset.all === 'ai' ? st.ai?.[k] : versions[Number(t.dataset.all)]?.b[k];
-                if (pick) st.chosen[k] = pick;
+                const pick = t.dataset.all === 'ai' ? st.ai?.[k] : st.versions[Number(t.dataset.all)]?.b[k];
+                if (!pick) return;
+                st.chosen[k] = pick;
+                if (t.dataset.all === 'ai') st.manual.delete(k);
+                else st.manual.add(k);
             });
+            updateCount();
             // The highlights compare against A and never depend on selection.
             // Leave the text, scroll position and any active editor in place.
             for (const button of root.querySelectorAll('button.pz-cand')) {
@@ -593,28 +627,34 @@ export async function openVersions(id) {
             return;
         } else if (t.matches('[data-edit]')) {
             const k = Number(t.dataset.edit);
+            st.manual.add(k);
             if (st.editing.has(k)) { st.chosen[k] = repairEdit(st.editing.get(k), st.chosen[k]); st.editing.delete(k); }
             else st.editing.set(k, st.chosen[k]);
         } else if (t.matches('.pz-same')) st.showSame = t.checked;
         else if (t.matches('.pz-ai')) {
-            st.busy = true; render();
-            try {
-                st.ai = await aiPick(seg, versions, m.name);
-                seg.slots.forEach((_, k) => { if (st.ai[k]) st.chosen[k] = st.ai[k]; });
-                toastr.success('AI 추천을 골라 두었어요. 확인하고 적용하세요.', 'Prism');
-            } catch (e) { toastr.error(String(e.message || e), 'AI 고르기 실패'); }
-            st.busy = false;
+            if (!adding) await recommend(id, m, st);
+            return;
         } else if (t.matches('.pz-add')) {
             if ((Number(S().keepVersions) || 1) < 2) { toastr.warning('저장 설정의 “보관할 번역본 수”를 2 이상으로 올려 주세요.', 'Prism'); return; }
-            st.busy = true; render();
+            if (st.run?.running || adding) return;
+            adding = true; render();
             await translateMessage(id, { redo: true, nuance: st.newNuance || undefined });
-            st.busy = false;
-            load();
+            adding = false;
+            if (ctx().chat[id] !== m || m.mes !== source || st.view !== view) return;
+            if (!reviewMatches(m, st)) {
+                const next = reviewFor(m, seg);
+                Object.assign(next, { chosen: st.chosen, manual: st.manual, editing: st.editing, showSame: st.showSame, newNuance: st.newNuance, view });
+                st.view = null;
+                st = next;
+            }
         } else return;
         render();
     });
     root.addEventListener('input', (ev) => {
-        if (ev.target.matches('.pz-edit-area')) st.chosen[Number(ev.target.dataset.k)] = ev.target.value;
+        if (ev.target.matches('.pz-edit-area')) {
+            st.chosen[Number(ev.target.dataset.k)] = ev.target.value;
+            updateCount();
+        }
     });
     root.addEventListener('change', (ev) => { if (ev.target.matches('.pz-nuance')) st.newNuance = ev.target.value; });
 
@@ -622,18 +662,30 @@ export async function openVersions(id) {
     let closing;
     const res = await new c.Popup(root, c.POPUP_TYPE.TEXT, '', {
         okButton: '적용', cancelButton: '닫기', wide: true, large: true, allowVerticalScrolling: true, leftAlign: true,
-        onClosing: () => { closing = performance.now(); return true; },
+        onClosing: popup => {
+            if (popup?.result === c.POPUP_RESULT.AFFIRMATIVE && (st.run?.running || adding)) {
+                toastr.info('작업이 끝나면 적용할 수 있어요. 지금 닫아도 요청은 계속돼요.', 'Prism');
+                return false;
+            }
+            closing = performance.now();
+            return true;
+        },
     }).show();
-    if (res !== c.POPUP_RESULT.AFFIRMATIVE) return;
+    if (st.view === view) st.view = null;
+    if (res !== c.POPUP_RESULT.AFFIRMATIVE || st.run?.running || adding) return;
     const closed = performance.now();
     for (const [k, before] of st.editing) st.chosen[k] = repairEdit(before, st.chosen[k]);
 
     const msg = ctx().chat[id];
-    if (msg !== m || !isOurs(msg) || msg.mes !== source) { toastr.warning('그 사이 메시지가 바뀌어서 적용하지 않았어요.', 'Prism'); return; }
+    if (msg !== m || !isOurs(msg) || !reviewMatches(msg, st)) { toastr.warning('그 사이 메시지가 바뀌어서 적용하지 않았어요.', 'Prism'); return; }
     const final = assemble(seg, st.chosen);
     const s = S();
     const p = prismOf(msg);
-    if (final === msg.extra.display_text && !(s.clearAltOnMerge && p.alt?.length)) return;
+    if (final === msg.extra.display_text && !(s.clearAltOnMerge && p.alt?.length)) {
+        toastr.info('이미 같은 번역이 적용돼 있어요.', 'Prism');
+        return;
+    }
+    const changed = countChanges();
     storeTranslation(msg, final, { n: 0, keepPrev: !s.clearAltOnMerge });
     if (s.clearAltOnMerge) delete msg.extra.prism.alt;
     const assembled = performance.now();
@@ -655,35 +707,7 @@ export async function openVersions(id) {
             });
         }
     }, 0);
-    toastr.success('고른 번역을 적용했어요.', 'Prism');
-}
-
-async function aiPick(seg, versions, speaker) {
-    const s = S();
-    const items = [];
-    seg.slots.forEach((slot, k) => {
-        const full = [...new Set(versions.map(v => v.b[k]).filter(Boolean))];
-        // The editor model sees the lines without notes; a pick that matches one is mapped back to it.
-        const cands = [...new Set(full.map(withoutNotes))];
-        if (cands.length > 1) items.push({ k, source: slot.body, candidates: cands, full });
-    });
-    if (!items.length) throw new Error('버전끼리 다른 문단이 없어요.');
-    const result = {};
-    const guide = characterGuidance({ settings: s, book: getBook(), text: seg.lines.join('\n'), speaker });
-    const system = buildMergeSystem(s.viewLang, s.mergePrefer, guide);
-    const groups = batches(items.map(it => it.source + it.candidates.join('')), 6000, 30);
-    await Promise.all(groups.map(idx => withSlot(async () => {
-        const sub = idx.map(i => items[i]);
-        const user = buildMergeUser(sub.map((it, j) => ({ id: j + 1, source: it.source, candidates: it.candidates })));
-        const map = parseNumbered(tidy(await callModel(s, [{ role: 'system', content: system }, { role: 'user', content: user }])), sub.length);
-        sub.forEach((it, j) => {
-            const v = map.get(j + 1);
-            if (!v) return;
-            const text = v.replace(/^\(([A-Z])\)\s*/, '');
-            result[it.k] = it.full.find(f => withoutNotes(f) === text) ?? text;
-        });
-    })));
-    return result;
+    toastr.success(changed ? `${changed}개 문단을 바꿔 저장했어요.` : '본문은 그대로 두고 이전 번역본을 정리했어요.', 'Prism');
 }
 
 /* ------------------------------------------------------------------ */
