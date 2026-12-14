@@ -595,3 +595,38 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
 }
 .pz-versions .pz-review-note strong, .pz-versions .pz-change-count { color: var(--pz-text); font-weight: 600; }
 .pz-versions .pz-cand .pz-ai-tag { box-shadow: inset 0 0 0 1px var(--pz-accent); width: auto; white-space: nowrap; }
+
+/* Keep the first editable card in view on narrow phones. */
+.pz-book .pz-backstory summary {
+    display: flex; gap: 8px; align-items: center; cursor: pointer; min-height: 36px;
+    white-space: nowrap; padding-inline: 3px;
+}
+.pz-book .pz-backstory summary::before { content: '\25B8'; color: var(--pz-accent); }
+.pz-book .pz-backstory[open] summary::before { content: '\25BE'; }
+.pz-book .pz-backstory small { color: var(--pz-muted); overflow: hidden; text-overflow: ellipsis; font-size: var(--pz-caption); }
+.pz-book .pz-term-tools { flex-wrap: wrap; }
+.pz-book .pz-term-tools .pz-filter { flex-basis: 130px; }
+.pz-book .pz-vcard textarea { field-sizing: content; min-height: 5em; max-height: 14em; line-height: 1.5; }
+.pz-book .pz-book-help { color: var(--pz-muted); font-size: var(--pz-caption); }
+.pz-book .pz-book-help summary { cursor: pointer; color: var(--pz-accent); }
+@media(max-width: 600px) {
+    .pz-pop.pz-book { padding: 8px; gap: 6px; }
+}
+@container (max-width: 490px) {
+    .pz-pop.pz-book .pz-pop-head small, .pz-book .pz-tabs3 i, .pz-book .pz-selbar i,
+    .pz-book .pz-selhint, .pz-book .pz-term-tools i { display: none; }
+    .pz-book .pz-pop-head b { overflow-wrap: anywhere; }
+    .pz-pop.pz-book .pz-tabs3 { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 2px; padding: 3px; }
+    .pz-pop.pz-book .pz-tabs3 span { padding: 3px 1px; min-height: 40px; word-break: keep-all; }
+    .pz-pop.pz-book .pz-book-body { padding: 0; gap: 8px; border: 0; background: none; box-shadow: none; }
+    .pz-pop.pz-book .pz-vcard { padding: 9px; }
+    .pz-pop.pz-book .pz-selbar { display: flex; justify-content: space-between; gap: 4px; margin: 0; }
+    .pz-book .pz-selall, .pz-pop.pz-book .pz-selbar .menu_button, .pz-pop.pz-book .pz-term-tools .menu_button {
+        font-size: var(--pz-caption); min-height: 38px; margin: 0; padding: 5px 4px; gap: 3px; word-break: keep-all;
+    }
+    .pz-book .pz-term-tools { display: grid; grid-template-columns: minmax(0,1fr) auto; }
+    .pz-book .pz-entry, .pz-book .pz-books span { overflow-wrap: anywhere; }
+    .pz-book .pz-books span { white-space: normal; }
+    .pz-book .pz-vcard .text_pole { width: 100%; }
+    .pz-book .pz-book-help summary { font-size: var(--pz-caption); padding: 5px; }
+}

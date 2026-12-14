@@ -389,7 +389,7 @@ function showPromptLint() {
 }
 
 function loadPrompt() {
-    $('#pz_task_rules').text(taskRules($('#pz_prompt_lang').val()));
+    $('#pz_task_rules').text(taskRules($('#pz_prompt_lang').val(), $('#pz_prompt_src').val()));
     const custom = S().langPrompts[promptKey()];
     const has = typeof custom === 'string' && !!custom.trim();
     $('#pz_prompt_text').val(has ? custom : inheritedPrompt().text);
@@ -456,6 +456,7 @@ export function mountSettings() {
     showTab('tr', false);
     syncForm();
     promptToCurrent();
+    hooks.onBookChanged = refreshPanel;
     hooks.onSettingsChanged = () => { syncForm(); promptToCurrent(); };
     fillProfiles();
     refreshPanel();

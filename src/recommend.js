@@ -4,7 +4,7 @@ import { acceptLine, batches, extractBodies, hash, suspicious, tidy } from '../l
 import { withoutNotes } from '../lib/notes.js';
 import { buildMergeSystem, buildMergeUser, characterGuidance } from '../lib/prompt.js';
 import { callModel } from '../lib/api.js';
-import { ctx, S, getBook, versionsOf, withSlot } from './core.js';
+import { ctx, S, getBook, storyLangOf, versionsOf, withSlot } from './core.js';
 
 const sessions = new WeakMap();
 
@@ -89,7 +89,7 @@ export async function recommend(id, m, state) {
     if (!groups.length) return;
     const s = S();
     const guide = characterGuidance({ settings: s, book: getBook(), text: m.mes, speaker: m.name });
-    const system = buildMergeSystem(s.viewLang, s.mergePrefer, guide);
+    const system = buildMergeSystem(s.viewLang, s.mergePrefer, guide, storyLangOf(m.mes));
     const run = { running: true, done: 0, total: groups.length, error: '' };
     // A full rerun replaces the recommendation badges. On failed lines the
     // previous selected text is still available, but must not count as a new pick.

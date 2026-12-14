@@ -1,3 +1,4 @@
+import { directionalTerms } from '../lib/book-terms.js';
 import { taskRules } from '../lib/directive.js';
 import { legacy, resolveStyle, library } from '../lib/styles.js';
 // Core: settings, the character book, the translation pipeline and per-message state.
@@ -280,12 +281,12 @@ function cacheKeyFor(from, to, nuance, notes, speaker) {
     // Freeze the chat-specific inputs once, before any background writes.
     const s = S();
     const b = s.useBook !== false ? getBook() : null;
-    const terms = (b?.glossary || []).filter(g => g.dst).flatMap(g =>
+    const terms = directionalTerms(b?.glossary, from, to).filter(g => g.dst).flatMap(g =>
         termSources(g).map(x => ({ source: x.toLowerCase(), pair: `${x}=${g.dst.trim()}` })));
     const voices = (b?.voices || []).filter(v => v.name).map(v => `${v.name}:${v.aliases || ''}:${v.style || ''}:${v.words || ''}`).join('\n');
     const keep = splitWords(s.keepWords);
     const reader = String(s.readerNotes || '').trim(), setting = String(b?.setting || '').trim();
-    const prefix = `${hash(taskRules(to))}|${hash(speaker)}|${from}|${to}|${nuance?.key ?? hash(resolveStyle(s, nuance).text)}|${notes ? 'n' : ''}${s.classicRead ? 'c' : ''}|${hash(promptFor(s, to, from))}`;
+    const prefix = `${hash(taskRules(to, from))}|${hash(speaker)}|${from}|${to}|${nuance?.key ?? hash(resolveStyle(s, nuance).text)}|${notes ? 'n' : ''}${s.classicRead ? 'c' : ''}|${hash(promptFor(s, to, from))}`;
     return body => {
         const low = String(body).toLowerCase();
         const matches = terms.filter(t => low.includes(t.source)).map(t => t.pair);
@@ -509,7 +510,7 @@ async function polishSlots(seg, bodies, pick, { from, to, signal, style, speaker
     if (!items.length) return { bodies: out, changed: 0 };
     const lim = batchLimits();
     const groups = batches(items.map(it => it.source + it.text), Math.min(lim.chars, 8000), Math.min(lim.count, 40));
-    const guide = characterGuidance({ settings: s, book: getBook(), text: seg.lines.join('\n'), speaker });
+    const guide = characterGuidance({ settings: s, book: getBook(), text: seg.lines.join('\n'), speaker, sourceLang: from, targetLang: to });
     const system = buildPolishSystem(to, from, s.readerNotes, guide) + '\n# Preserve the selected style\n' + style.text;
     let changed = 0;
     await Promise.all(groups.map(idx => withSlot(async () => {
@@ -629,7 +630,7 @@ export function saveChatSoon() {
 }
 
 /** UI callbacks, filled in by the chat UI module. */
-export const hooks = { onBusy: null, onProgress: null, onDraft: null, onDone: null, onIdle: null, onSettingsChanged: null, onChatAuto: null };
+export const hooks = { onBookChanged: null, onBusy: null, onProgress: null, onDraft: null, onDone: null, onIdle: null, onSettingsChanged: null, onChatAuto: null };
 
 /* ---------------- storage helpers ---------------- */
 

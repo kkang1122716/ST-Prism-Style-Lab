@@ -1,4 +1,5 @@
 // Prism 번역기 — entry point.
+import { syncWorld } from './src/book.js';
 import { S, ctx } from './src/core.js';
 import { registerChat, registerCommands, translateInput } from './src/chat.js';
 import { mountSettings, refreshPanel } from './src/settings.js';
@@ -14,7 +15,10 @@ function init() {
     $('#pz_input_btn').on('click', translateInput).toggle(!!(S().enabled && S().inputButton));
     registerChat();
     registerCommands();
-    ctx().eventSource.on(ctx().event_types.CHAT_CHANGED, () => refreshPanel());
+    const { eventSource, event_types } = ctx();
+    for (const key of ['CHAT_CHANGED', 'CHARACTER_EDITED', 'WORLDINFO_UPDATED', 'WORLDINFO_SETTINGS_UPDATED', 'GROUP_UPDATED']) {
+        if (event_types[key]) eventSource.on(event_types[key], () => { syncWorld(); refreshPanel(); });
+    }
 }
 
 jQuery(() => {

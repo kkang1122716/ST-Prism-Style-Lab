@@ -806,6 +806,7 @@ function learnEdits(seg, before, after, from, to) {
     });
     if (!n) return;
     b.examples = b.examples.slice(0, EXAMPLES_MAX);
+    hooks.onBookChanged?.();
     save();
 }
 

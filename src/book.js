@@ -1,3 +1,4 @@
+import { cleanTerms } from '../lib/book-terms.js';
 import { popupSurface } from './surface.js';
 // The voice & glossary manager: per-character voices, glossary, examples and story
 // background, collecting them from cards, world info and chat, and import / export.
@@ -12,10 +13,35 @@ import { ctx, S, save, esc, bookOwner, getBook } from './core.js';
 function knownBooks() {
     const c = ctx();
     const names = typeof c.getWorldInfoNames === 'function' ? c.getWorldInfoNames() : [];
-    const charBook = c.characters?.[c.characterId]?.data?.extensions?.world;
+    const group = c.groups?.find(g => g.id === c.groupId);
+    const chars = c.groupId ? (c.characters || []).filter(ch => group?.members?.includes(ch.avatar)) : [c.characters?.[c.characterId]];
+    const linked = new Set(chars.map(ch => ch?.data?.extensions?.world).filter(Boolean));
     const chatBook = c.chatMetadata?.world_info;
-    return names.map(n => ({ name: n, tag: n === charBook ? '캐릭터' : n === chatBook ? '채팅' : '' }))
-        .sort((a, b) => (b.tag ? 1 : 0) - (a.tag ? 1 : 0));
+    return [...new Set([...linked, chatBook, ...names].filter(Boolean))].map(name =>
+        ({ name, tag: linked.has(name) ? '캐릭터' : name === chatBook ? '채팅' : '' }));
+}
+
+const scope = () => JSON.stringify([bookOwner()?.key, ctx().chatId, knownBooks().filter(b => b.tag).map(b => b.name)]);
+
+// Keep manual choices while working in one chat, including an intentionally
+// empty selection. Never reuse an unscoped selection from an earlier version.
+export function syncWorld() {
+    const sc = S().scan;
+    const id = scope();
+    if (sc.worldScope === id) return;
+    sc.worldScope = id;
+    sc.worldBooks = knownBooks().filter(b => b.tag).map(b => b.name);
+    sc.worldPicked = {};
+    sc.worldMode = 'all';
+}
+
+function narrative(text) {
+    return proseOnly(String(text || '').replace(/<(status|stat|state)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' '));
+}
+
+function recentStory() {
+    return (ctx().chat || []).filter(m => !m.is_user && !m.is_system && m.mes)
+        .slice(-5).map(m => narrative(m.mes)).join('\n');
 }
 
 async function worldEntries(name) {
@@ -37,7 +63,8 @@ const SCAN_CHUNK = 30000;
 export async function scanMaterial() {
     const c = ctx();
     const s = S();
-    const sc = s.scan;
+    syncWorld();
+    const sc = structuredClone(s.scan);
     const sub = (t) => { try { return c.substituteParams(String(t || '')); } catch { return String(t || ''); } };
     const parts = [];
     if (sc.persona) {
@@ -117,8 +144,7 @@ export function mergeBook(book, data, overwrite) {
 /** The language the story is written in, read from the chat's recent replies, or the setting. */
 function scanStoryLang() {
     const s = S();
-    const recent = (ctx().chat || []).filter(m => !m.is_user && !m.is_system && m.mes).slice(-5).map(m => m.mes).join('\n');
-    const seen = detectLanguage(proseOnly(recent));
+    const seen = detectLanguage(recentStory(), 5);
     if (seen) return seen;
     return s.storyLang && s.storyLang !== 'Auto' ? s.storyLang : '';
 }
@@ -127,18 +153,33 @@ async function runScan() {
     const s = S();
     if (!bookOwner()) { toastr.info('캐릭터 채팅에서 쓸 수 있어요.', 'Prism'); return false; }
     if (!s.scan.chat && !s.scan.card && !s.scan.persona && !s.scan.world) { toastr.info('수집할 출처를 하나 이상 골라 주세요.', 'Prism'); return false; }
+    syncWorld();
+    const id = scope();
+    const target = s.viewLang;
+    const stale = () => {
+        if (scope() === id && target === S().viewLang) return false;
+        toastr.warning('채팅이나 수집 대상이 바뀌어 남은 수집을 중단했어요.', 'Prism');
+        return true;
+    };
     const chunks = await scanMaterial();
+    if (stale()) return false;
     const storyLang = scanStoryLang();
     if (!chunks.length) { toastr.info('고른 출처에 읽을 내용이 없어요.', 'Prism'); return false; }
     let added = 0, failed = 0, skipped = 0, lastError = '';
     for (let i = 0; i < chunks.length; i++) {
+        if (stale()) return false;
         if (chunks.length > 1) toastr.info(`${i + 1} / ${chunks.length} 읽는 중…`, 'Prism', { timeOut: 2500 });
         try {
             const reply = await callModel(s, [{ role: 'system', content: buildScanSystem(s.viewLang, s.scanPrompt, storyLang) }, { role: 'user', content: chunks[i] }], { maxTokens: Math.max(8000, Number(s.maxTokens) || 0) });
+            if (stale()) return false;
             const data = parseJsonObject(reply);
             const result = scanTerms(data.glossary);
             skipped += result.skipped;
-            added += mergeBook(getBook(true), { ...data, glossary: result.terms }, false).added;
+            const book = getBook(true);
+            const story = narrative(chunks[i]);
+            const voices = [...book.voices, ...(data.voices || [])];
+            const glossary = cleanTerms(result.terms, { target, story, voices, collecting: true });
+            added += mergeBook(book, { ...data, glossary }, false).added;
             save();
         } catch (e) {
             failed++;
@@ -153,11 +194,12 @@ async function runScan() {
 
 export async function openBook(onChange = () => {}) {
     const c = ctx();
-    const owner = bookOwner();
+    let owner = bookOwner();
     if (!owner) { toastr.info('캐릭터 채팅을 열면 관리할 수 있어요.', 'Prism'); return; }
     const s = S();
     const sc = s.scan;
-    if (!sc.worldBooks?.length) sc.worldBooks = knownBooks().filter(b => b.tag).map(b => b.name);
+    syncWorld();
+    let generation = 0, activeScope = scope();
     const view = { tab: 'voices', filter: '', entries: {}, busy: false, sel: new Set(), last: null };
     const clearSel = () => { view.sel = new Set(); view.last = null; };
     // Bar above a list: select all shown, delete the selected, delete everything.
@@ -174,11 +216,22 @@ export async function openBook(onChange = () => {}) {
     const root = popupSurface('book');
 
     const render = async () => {
+        const version = ++generation;
+        const current = bookOwner();
+        if (!current) { root.textContent = '캐릭터 채팅을 열어 주세요.'; return; }
+        if (scope() !== activeScope || owner.key !== current.key) {
+            activeScope = scope();
+            syncWorld();
+            view.filter = '';
+            view.entries = {};
+            clearSel();
+        }
+        owner = current;
         const b = getBook(true);
         let body = '';
         if (view.tab === 'voices') {
             body = `<button class="menu_button pz-wide" data-add="voice"><i class="fa-solid fa-plus"></i> 말투 추가</button>`
-                + '<div class="pz-note">다른 이름은 이 인물의 말투를 찾을 때 써요. 호칭마다 어떻게 옮길지는 용어 탭에서 정해요.</div>'
+                + '<details class="pz-book-help"><summary>말투와 호칭 안내</summary><div class="pz-note">다른 이름은 이 인물의 말투를 찾을 때 써요. 호칭마다 어떻게 옮길지는 용어 탭에서 정해요.</div></details>'
                 + selBar(b.voices.map((_, i) => i), b.voices.length)
                 + (b.voices.length ? b.voices.map((v, i) => `
                 <div class="pz-vcard" data-i="${i}">
@@ -191,10 +244,11 @@ export async function openBook(onChange = () => {}) {
         } else if (view.tab === 'terms') {
             const f = view.filter.toLowerCase();
             const list = b.glossary.map((g, i) => ({ g, i })).filter(({ g }) => !f || g.src.toLowerCase().includes(f) || g.dst.toLowerCase().includes(f));
-            body = `<div class="pz-row-inline"><input class="text_pole pz-filter" placeholder="검색" value="${esc(view.filter)}">
+            body = `<div class="pz-row-inline pz-term-tools"><input class="text_pole pz-filter" placeholder="검색" value="${esc(view.filter)}">
                 <button class="menu_button" data-add="term"><i class="fa-solid fa-plus"></i> 추가</button>
-                <button class="menu_button" data-compact title="같은 이름의 다른 표기만 선택해 주세요"><i class="fa-solid fa-compress"></i> 선택한 표기 합치기</button></div>
-                <div class="pz-note">같은 이름의 다른 표기만 쉼표로 묶어요(陈宫, 陳宮, Chen Gong → 진궁). 같은 인물이라도 본명·자·호칭은 줄을 나눠 주세요(陈宫 → 진궁, 陈公台 → 진공대, 公台 → 공대).</div>`
+                <button class="menu_button" data-compact title="같은 이름의 다른 표기만 선택해 주세요"><i class="fa-solid fa-compress"></i> 선택한 표기 합치기</button>
+                <button class="menu_button" data-clean>원문 정리</button></div>
+                <details class="pz-book-help"><summary>표기 묶기와 원문 정리 안내</summary><div class="pz-note">같은 이름의 다른 표기만 쉼표로 묶어요(陈宫, 陳宮, Chen Gong → 진궁). 같은 인물이라도 본명·자·호칭은 줄을 나눠 주세요(陈宫 → 진궁, 陈公台 → 진공대, 公台 → 공대). 원문 정리는 번역과 같은 표기를 빼고 최근 본문에서 확인한 이름을 보완해요.</div></details>`
                 + selBar(list.map(x => x.i), b.glossary.length)
                 + (list.length ? list.map(({ g, i }) => `
                 <div class="pz-term" data-i="${i}">
@@ -204,7 +258,7 @@ export async function openBook(onChange = () => {}) {
                   <button class="menu_button pz-icon" data-del="term" data-i="${i}" title="삭제"><i class="fa-solid fa-trash-can"></i></button>
                 </div>`).join('') : `<div class="pz-empty">${f ? '검색 결과가 없어요.' : '아직 없어요.'}</div>`);
         } else if (view.tab === 'examples') {
-            body = `<div class="pz-note">손수정 창에서 내가 고친 줄이 여기 모여요. 번역할 때 이번 메시지와 인물·용어·글자가 많이 겹치는 예시를 최대 4개 골라 보내서, 내가 좋아하는 말투를 따르게 해요. 맞지 않는 예시는 고치거나 지워 주세요.${s.learnEdits === false ? ' <b>지금은 설정에서 꺼져 있어요.</b>' : ''}</div>`
+            body = `<details class="pz-book-help"><summary>예시 사용 안내</summary><div class="pz-note">손수정 창에서 내가 고친 줄이 여기 모여요. 번역할 때 이번 메시지와 인물·용어·글자가 많이 겹치는 예시를 최대 4개 골라 보내서, 내가 좋아하는 말투를 따르게 해요. 맞지 않는 예시는 고치거나 지워 주세요.${s.learnEdits === false ? ' <b>지금은 설정에서 꺼져 있어요.</b>' : ''}</div></details>`
                 + selBar(b.examples.map((_, i) => i), b.examples.length)
                 + (b.examples.length ? b.examples.map((e, i) => `
                 <div class="pz-ex" data-i="${i}">
@@ -247,10 +301,12 @@ export async function openBook(onChange = () => {}) {
                 </details>
                 <button class="menu_button pz-wide pz-go" ${view.busy ? 'disabled' : ''}><i class="fa-solid ${view.busy ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}"></i> 이 설정으로 수집</button>`;
         }
+        if (generation !== version) return;
         root.innerHTML = `
             <div class="pz-pop-head"><i class="fa-solid fa-book-open"></i><div><b>${esc(owner.name)} · 말투와 용어</b><small>이 캐릭터의 모든 채팅에서 함께 쓰여요</small></div></div>
-            <label class="pz-field pz-setting"><span>이야기 배경 <small>(시대·장소·분위기를 한 줄로. 번역할 때 함께 보내요. 수집하면 비어 있을 때 채워요)</small></span>
-              <input class="text_pole" data-setting placeholder="예: 후한 말 중국, 전란 중, 예스러운 문체" value="${esc(b.setting || '')}"></label>
+            <details class="pz-backstory" ${view.background ? 'open' : ''}><summary>이야기 배경 <small>${esc(b.setting || '설정하기')}</small></summary>
+            <label class="pz-field pz-setting"><span>시대와 장소, 분위기</span>
+              <input class="text_pole" data-setting placeholder="예: 후한 말 중국, 전란 중, 예스러운 문체" value="${esc(b.setting || '')}"></label></details>
             <div class="pz-seg pz-tabs3">
               <label><input type="radio" name="pz_btab" value="voices" ${view.tab === 'voices' ? 'checked' : ''}><span>말투 ${b.voices.length}</span></label>
               <label><input type="radio" name="pz_btab" value="terms" ${view.tab === 'terms' ? 'checked' : ''}><span>용어 ${b.glossary.length}</span></label>
@@ -265,7 +321,7 @@ export async function openBook(onChange = () => {}) {
         if (t.name === 'pz_btab') { view.tab = t.value; clearSel(); await render(); return; }
         if (t.dataset.scan) { sc[t.dataset.scan] = t.checked; save(); await render(); return; }
         if (t.dataset.wbook) {
-            const set = new Set(sc.worldBooks); if (t.checked) set.add(t.dataset.wbook); else set.delete(t.dataset.wbook);
+            const set = new Set(sc.worldBooks); if (t.checked) set.add(t.dataset.wbook); else { set.delete(t.dataset.wbook); delete sc.worldPicked[t.dataset.wbook]; }
             sc.worldBooks = [...set]; save(); await render(); return;
         }
         if (t.name === 'pz_wmode') { sc.worldMode = t.value; save(); await render(); return; }
@@ -276,7 +332,7 @@ export async function openBook(onChange = () => {}) {
         }
     });
     // <details> toggle does not bubble: listen while capturing to keep the prompt box open across redraws
-    root.addEventListener('toggle', (ev) => { if (ev.target.matches?.('.pz-scan-prompt')) view.scanOpen = ev.target.open; }, true);
+    root.addEventListener('toggle', (ev) => { if (ev.target.matches?.('.pz-backstory')) view.background = ev.target.open; if (ev.target.matches?.('.pz-scan-prompt')) view.scanOpen = ev.target.open; }, true);
     root.addEventListener('input', (ev) => {
         const t = ev.target;
         const b = getBook(true);
@@ -291,7 +347,7 @@ export async function openBook(onChange = () => {}) {
         if (t.dataset.v) { const i = Number(t.closest('.pz-vcard').dataset.i); if (b.voices[i]) { b.voices[i][t.dataset.v] = t.value; save(); } }
         if (t.dataset.g) { const i = Number(t.closest('.pz-term').dataset.i); if (b.glossary[i]) { b.glossary[i][t.dataset.g] = t.value; save(); } }
         if (t.dataset.x) { const i = Number(t.closest('.pz-ex').dataset.i); if (b.examples[i]) { b.examples[i][t.dataset.x] = t.value; save(); } }
-        if (t.dataset.setting !== undefined) { b.setting = t.value; save(); }
+        if (t.dataset.setting !== undefined) { b.setting = t.value; root.querySelector('.pz-backstory small').textContent = t.value || '설정하기'; save(); }
     });
     root.addEventListener('click', (ev) => {
         const box = ev.target.closest('.pz-sel, [data-selall]');
@@ -331,13 +387,15 @@ export async function openBook(onChange = () => {}) {
         const list = b[key];
         if (t.dataset.seldel !== undefined) {
             if (!view.sel.size || !(await ask(`고른 ${what} ${view.sel.size}개를 지울까요? 되돌릴 수 없어요.`))) return;
+            if (getBook() !== b) return;
             b[key] = list.filter((_, i) => !view.sel.has(i));
-            clearSel(); save(); await render(); return;
+            clearSel(); save(); onChange(); await render(); return;
         }
         if (t.dataset.delall !== undefined) {
             if (!list.length || !(await ask(`${what} ${list.length}개를 모두 지울까요? 되돌릴 수 없어요.`))) return;
+            if (getBook() !== b) return;
             b[key] = [];
-            clearSel(); save(); await render(); return;
+            clearSel(); save(); onChange(); await render(); return;
         }
         // Adding, deleting one row or merging moves the rows: start the selection over.
         if (t.dataset.add || t.dataset.del) clearSel();
@@ -347,6 +405,15 @@ export async function openBook(onChange = () => {}) {
         else if (t.dataset.del === 'term') b.glossary.splice(Number(t.dataset.i), 1);
         else if (t.dataset.del === 'example') b.examples.splice(Number(t.dataset.i), 1);
         else if (t.dataset.scanReset !== undefined) { s.scanPrompt = ''; view.scanOpen = true; }
+        else if (t.dataset.clean !== undefined) {
+            const before = b.glossary;
+            const cleaned = cleanTerms(before, { target: s.viewLang, voices: b.voices, story: recentStory() });
+            if (JSON.stringify(cleaned) === JSON.stringify(before)) { toastr.info('정리할 표기가 없어요.', 'Prism'); return; }
+            if (!await ask('번역과 같은 원문 표기와 그 결과 비는 줄을 지우고 최근 본문에서 확인되는 이름의 한자 표기를 보완할까요?')) return;
+            if (b !== getBook()) return;
+            b.glossary = cleaned;
+            clearSel();
+        }
         else if (t.dataset.compact !== undefined) {
             const { glossary, merged } = compactGlossary(b.glossary, view.sel);
             if (!merged) { toastr.info('번역이 같은 표기를 두 줄 이상 선택해 주세요.', 'Prism'); return; }
@@ -355,19 +422,32 @@ export async function openBook(onChange = () => {}) {
             toastr.info(`${merged + 1}줄을 한 줄로 합쳤어요.`, 'Prism');
         }
         else if (t.matches('.pz-go')) {
-            view.busy = true; await render();
-            const ok = await runScan();
-            view.busy = false;
-            if (ok) view.tab = 'voices';
+            if (view.busy) return;
+            view.busy = true;
+            t.disabled = true;
+            t.textContent = '수집 중…';
+            try {
+                if (await runScan()) { view.tab = 'voices'; clearSel(); }
+            } catch (e) { toastr.error(String(e.message || e), '수집 실패'); }
+            finally { view.busy = false; }
         } else return;
         save();
+        onChange();
         await render();
     });
 
-    await render();
-    await new c.Popup(root, c.POPUP_TYPE.TEXT, '', { okButton: '닫기', wide: true, large: true, allowVerticalScrolling: true, leftAlign: true }).show();
+    const refresh = () => { view.entries = {}; return render(); };
+    const events = ['CHAT_CHANGED', 'CHARACTER_EDITED', 'WORLDINFO_UPDATED', 'WORLDINFO_SETTINGS_UPDATED', 'GROUP_UPDATED']
+        .map(k => c.event_types?.[k]).filter(Boolean);
+    for (const event of events) c.eventSource?.on(event, refresh);
+    try {
+        await render();
+        await new c.Popup(root, c.POPUP_TYPE.TEXT, '', { okButton: '닫기', wide: true, large: true, allowVerticalScrolling: true, leftAlign: true }).show();
+    } finally {
+        for (const event of events) c.eventSource?.off(event, refresh);
+    }
     const b = getBook();
-    if (b) {
+    if (b && owner.key === bookOwner()?.key) {
         b.voices = b.voices.filter(v => v.name.trim() || v.style.trim());
         b.glossary = b.glossary.filter(g => g.src.trim() || g.dst.trim());
         b.examples = b.examples.filter(e => String(e.src || '').trim() && String(e.dst || '').trim());
@@ -412,13 +492,23 @@ function parseBookFile(text) {
 export async function importBook(file, onChange = () => {}) {
     if (!file) return;
     if (!bookOwner()) { toastr.info('캐릭터 채팅에서 가져올 수 있어요.', 'Prism'); return; }
+    const importOwner = bookOwner().key;
     if (file.size > 5 * 1024 * 1024) { toastr.error('5MB 이하 파일만 가져올 수 있어요.', 'Prism'); return; }
     try {
         const data = parseBookFile(await file.text());
         const c = ctx();
-        const r = await c.Popup.show.confirm('같은 항목이 이미 있으면?', '파일 내용으로 <b>갱신</b>할까요?<br><small>갱신하면 원문이 일치하는 표기만 파일에 맞춰 다시 묶어요. “새 항목만”은 기존 번역을 유지해요.</small>', { okButton: '갱신', cancelButton: '새 항목만' });
+        const r = await c.Popup.show.confirm('같은 항목이 이미 있으면?', '파일 내용으로 <b>갱신</b>할까요?<br><small>갱신하면 원문이 일치하는 표기를 다시 묶고, 해당 용어에서 번역과 같은 원문 표기를 지워요. “새 항목만”은 기존 번역을 유지해요.</small>', { okButton: '갱신', cancelButton: '새 항목만' });
         if (r === null || r === undefined) return;
-        const { added, updated } = mergeBook(getBook(true), data, r === c.POPUP_RESULT.AFFIRMATIVE);
+        if (importOwner !== bookOwner()?.key) { toastr.warning('캐릭터가 바뀌어 가져오기를 중단했어요.', 'Prism'); return; }
+        const book = getBook(true);
+        const overwrite = r === c.POPUP_RESULT.AFFIRMATIVE;
+        if (overwrite) {
+            // Replacing a translated term also clears obsolete self-mappings
+            // for that label. Do not touch unrelated or manually reversed rows.
+            const labels = new Set(data.glossary.filter(g => g.src && g.dst && g.src !== g.dst).map(g => g.dst));
+            book.glossary = book.glossary.flatMap(g => labels.has(g.dst) ? cleanTerms([g]) : [g]);
+        }
+        const { added, updated } = mergeBook(book, data, overwrite);
         save();
         onChange();
         toastr.success(`추가 ${added}개 · 갱신 ${updated}개`, '가져오기 완료');
