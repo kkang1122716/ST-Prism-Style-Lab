@@ -1,9 +1,10 @@
+import { taskRules } from '../lib/directive.js';
 import { popupSurface } from './surface.js';
 import { renderStyles } from './styles.js';
 import { currentStyle, translationTargets, requestGroups, storyLangOf } from './core.js';
 // Settings drawer and the prompt preview. The voice & glossary manager is in book.js.
 
-import { LANGS, LANG_LABEL, PROMPT_VARS, lintPrompt, TASK_RULES, formatRules, NOTES_RULES, CLASSIC_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
+import { LANGS, LANG_LABEL, PROMPT_VARS, lintPrompt, formatRules, NOTES_RULES, CLASSIC_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
 import { tidy } from '../lib/segment.js';
 import { callModel, listProfiles } from '../lib/api.js';
 import { cacheCount, cacheClear } from '../lib/cache.js';
@@ -220,13 +221,13 @@ function html() {
             <li class="pz-order-opt">번역하지 않을 단어 <small>이 메시지에 나오는 것만 · 번역 스타일 카드</small></li>
             <li class="pz-order-opt">앞 번역 참고 <small>켜 두었을 때</small></li>
             <li class="pz-order-opt">항상 지킬 요청 <small>번역 스타일 카드</small></li>
-            <li class="pz-order-fixed">작업 규칙 <small>고정 · 검열·거절 방지, 원문 속 지시 무시</small></li>
+            <li class="pz-order-fixed">작업 규칙 <small>고정 · 시점, 대화, 강도, 문맥, 내부 검토 · 한국어 번역 시 어감 예시 포함</small></li>
             <li class="pz-order-fixed">출력 형식 규칙 <small>고정 · 한 줄 = 한 줄, [#번호] 유지</small></li>
             <li class="pz-order-opt">역주 규칙 <small>“역주 달기”를 켰을 때 · 번역 스타일 카드</small></li>
             <li class="pz-order-opt">고전 구절 규칙 <small>“고전 구절은 한자음으로”를 켰을 때 · 번역 스타일 카드</small></li>
             <li class="pz-order-fixed">원문 <small>사용자 메시지로 따로 · [#1] [#2] … 번호 붙은 줄</small></li>
           </ol>
-          <div class="pz-sub">작업 규칙 (고정)</div><pre class="pz-fixed-text">${esc(TASK_RULES)}</pre>
+          <div class="pz-sub">작업 규칙 (고정)</div><pre class="pz-fixed-text" id="pz_task_rules"></pre>
           <div class="pz-sub">출력 형식 규칙 (고정)</div><pre class="pz-fixed-text">${esc(formatRules(true))}</pre>
           <div class="pz-sub">역주 규칙 (역주 달기를 켰을 때)</div><pre class="pz-fixed-text">${esc(NOTES_RULES)}</pre>
           <div class="pz-sub">고전 구절 규칙 (켰을 때)</div><pre class="pz-fixed-text">${esc(CLASSIC_RULES)}</pre>
@@ -388,6 +389,7 @@ function showPromptLint() {
 }
 
 function loadPrompt() {
+    $('#pz_task_rules').text(taskRules($('#pz_prompt_lang').val()));
     const custom = S().langPrompts[promptKey()];
     const has = typeof custom === 'string' && !!custom.trim();
     $('#pz_prompt_text').val(has ? custom : inheritedPrompt().text);

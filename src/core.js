@@ -1,3 +1,4 @@
+import { taskRules } from '../lib/directive.js';
 import { legacy, resolveStyle, library } from '../lib/styles.js';
 // Core: settings, the character book, the translation pipeline and per-message state.
 //
@@ -11,7 +12,7 @@ import { legacy, resolveStyle, library } from '../lib/styles.js';
 // - A line-level cache in IndexedDB (lib/cache.js) avoids paying twice for the same line.
 
 import { hash, segmentize, assemble, extractBodies, numbered, parseNumbered, tidy, batches, suspicious, acceptLine } from '../lib/segment.js';
-import { TASK_RULES, characterGuidance, buildSystem, buildUser, presetMessages, promptFor, splitWords, pairKey, LANG_LABEL, termSources, buildPolishSystem, buildPolishUser } from '../lib/prompt.js';
+import { characterGuidance, buildSystem, buildUser, presetMessages, promptFor, splitWords, pairKey, LANG_LABEL, termSources, buildPolishSystem, buildPolishUser } from '../lib/prompt.js';
 import { callModel, cancelledError } from '../lib/api.js';
 import { isInLanguage, detectLanguage, sameLanguage } from '../lib/lang.js';
 import { cacheGet, cacheSetMany } from '../lib/cache.js';
@@ -284,7 +285,7 @@ function cacheKeyFor(from, to, nuance, notes, speaker) {
     const voices = (b?.voices || []).filter(v => v.name).map(v => `${v.name}:${v.aliases || ''}:${v.style || ''}:${v.words || ''}`).join('\n');
     const keep = splitWords(s.keepWords);
     const reader = String(s.readerNotes || '').trim(), setting = String(b?.setting || '').trim();
-    const prefix = `${hash(TASK_RULES)}|${hash(speaker)}|${from}|${to}|${nuance?.key ?? hash(resolveStyle(s, nuance).text)}|${notes ? 'n' : ''}${s.classicRead ? 'c' : ''}|${hash(promptFor(s, to, from))}`;
+    const prefix = `${hash(taskRules(to))}|${hash(speaker)}|${from}|${to}|${nuance?.key ?? hash(resolveStyle(s, nuance).text)}|${notes ? 'n' : ''}${s.classicRead ? 'c' : ''}|${hash(promptFor(s, to, from))}`;
     return body => {
         const low = String(body).toLowerCase();
         const matches = terms.filter(t => low.includes(t.source)).map(t => t.pair);
