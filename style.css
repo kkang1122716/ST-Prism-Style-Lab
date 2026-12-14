@@ -96,10 +96,9 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
 .mes.pz-foreign .pz-btn-redo { display: inline-block !important; }
 .mes:not(.pz-has-alt) .pz-btn-versions { opacity: .55; }
 .mes.pz-busy .pz-btn-tr::before { content: "\f00d"; }
-.mes.pz-orig-view .mes_text:has(+ .pz-source-view) { display: none !important; }
 .mes .pz-source-view { overflow-wrap: anywhere; line-height: 1.55; user-select: text; }
 .mes .pz-source-view img { max-width: 100%; }
-.mes .pz-source-view > .pz-act { margin-top: 8px; }
+.mes .pz-finish-source { margin-top: 8px; }
 .mes .pz-source-view::before { content: "원문"; display: inline-block; margin-bottom: 4px; padding: 1px 8px; border-radius: 99px; font-size: .72em; background: color-mix(in srgb, var(--pz-accent) 25%, transparent); }
 
 .pz-orig, .pz-bubble {

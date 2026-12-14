@@ -81,7 +81,7 @@ export function rerender(id) {
     const c = ctx();
     const m = c.chat[id];
     if (!m) return;
-    hideOriginal(mesEl(id)[0]);
+    clearOriginal(mesEl(id)[0]);
     c.updateMessageBlock(id, m);
     decorate(id);
     announceRendered(id, m);
@@ -97,7 +97,12 @@ function announceRendered(id, m) {
     const { eventSource, event_types: E } = ctx();
     const type = m.is_user ? E?.USER_MESSAGE_RENDERED : E?.CHARACTER_MESSAGE_RENDERED;
     if (!eventSource?.emit || !type) return;
-    setTimeout(() => { try { void eventSource.emit(type, id); } catch { /* another extension failed */ } }, 0);
+    const node = mesEl(id)[0];
+    const original = node?.classList.contains('pz-orig-view');
+    setTimeout(() => {
+        if (!node?.isConnected || ctx().chat[id] !== m || node.classList.contains('pz-orig-view') !== original) return;
+        try { void eventSource.emit(type, id); } catch { /* another extension failed */ }
+    }, 0);
 }
 
 function setProgress(id, done, total) {
@@ -171,11 +176,16 @@ async function onButton(ev) {
     }
 }
 
-// Leave SillyTavern's display_text and translated DOM intact. Re-emitting a
-// rendered event on a view switch can make listeners repaint the translation.
+// Render in the real message container so card extensions can find regex-generated
+// code blocks. Keep display_text in storage while switching the visible text.
 function hideOriginal(node) {
+    if (node?.classList.contains('pz-orig-view')) rerender(Number(node.getAttribute('mesid')));
+}
+
+function clearOriginal(node) {
     if (!node?.classList.contains('pz-orig-view')) return;
-    node.querySelector('.pz-source-view')?.remove();
+    node.querySelector('.mes_text')?.classList.remove('pz-source-view');
+    node.querySelector('.pz-finish-source')?.remove();
     node.classList.remove('pz-orig-view');
     node.querySelector('.pz-btn-tr')?.setAttribute('aria-pressed', 'false');
 }
@@ -189,18 +199,14 @@ function toggleOriginal(id) {
         hideOriginal(node);
         return;
     }
-    const view = document.createElement('div');
-    view.className = 'pz-source-view';
-    const content = document.createElement('div');
-    // The host substitutes macros by mutating chat[0] when formatting greeting 0.
     const source = id === 0 ? (c.substituteParams?.(m.mes, undefined, m.name) ?? m.mes) : m.mes;
-    content.innerHTML = c.messageFormatting(source, m.name, m.is_system, m.is_user, id || undefined);
-    if (!content.textContent.trim() && !content.children.length) content.textContent = source;
-    view.append(content);
+    // Pre-expand greeting macros to avoid messageFormatting mutating chat[0].
+    text.innerHTML = c.messageFormatting(source, m.name, m.is_system, m.is_user, id);
+    text.classList.add('pz-source-view');
     if (prismOf(m)?.p) {
         const finish = document.createElement('button');
         finish.type = 'button';
-        finish.className = 'pz-act';
+        finish.className = 'pz-act pz-finish-source';
         finish.textContent = '전체 번역 요청';
         finish.onclick = ev => {
             ev.stopPropagation();
@@ -208,11 +214,11 @@ function toggleOriginal(id) {
             hideOriginal(node);
             translateMessage(id);
         };
-        view.append(finish);
+        text.after(finish);
     }
-    text.after(view);
     node.classList.add('pz-orig-view');
     node.querySelector('.pz-btn-tr')?.setAttribute('aria-pressed', 'true');
+    announceRendered(id, m);
 }
 
 /* ------------------------------------------------------------------ */
@@ -947,12 +953,12 @@ export function registerChat() {
     eventSource.on(E.USER_MESSAGE_RENDERED, (id) => onRendered(id, 'user'));
     eventSource.on(E.MESSAGE_UPDATED, onUpdated);
     eventSource.on(E.MESSAGE_SWIPED, (id) => {
-        hideOriginal(mesEl(Number(id))[0]);
+        clearOriginal(mesEl(Number(id))[0]);
         setTimeout(() => decorate(Number(id)), 0);
     });
     eventSource.on(E.MORE_MESSAGES_LOADED, () => decorateAll());
     eventSource.on(E.CHAT_CHANGED, () => {
-        document.querySelectorAll('#chat .mes.pz-orig-view').forEach(hideOriginal);
+        document.querySelectorAll('#chat .mes.pz-orig-view').forEach(clearOriginal);
         cancelAll('chat-changed');
         closeFloating();
         setTimeout(decorateAll, 0);

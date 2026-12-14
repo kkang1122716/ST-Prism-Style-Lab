@@ -266,3 +266,11 @@ console.log('scan language tests passed');
     assert.ok(!zh.includes('Classical phrases'));
 }
 console.log('classical phrase tests passed');
+
+{
+    const status = segmentize('<status>\n<npc>\n  名称： 夜\n</npc>\nMood = 冷\n</status>\n他说: 好。');
+    const result = assemble(status, ['이름: 밤', '기분: 차가움', '그가 말했다: 좋아.']);
+    assert.equal(result, '<status>\n<npc>\n  名称： 밤\n</npc>\nMood = 차가움\n</status>\n그가 말했다: 좋아.');
+    assert.equal(assemble(status, ['밤']).split('\n')[2], '  名称： 夜');
+    assert.equal(assemble(segmentize('<STAT>HP: 90</STAT>'), ['<STAT>체력: 60</STAT>']), '<STAT>HP: 90</STAT>');
+}

@@ -61,3 +61,21 @@ s.keywords.narration.literary = ['문학적', 'New instruction'];
 assert.ok(await translateMessage(0));
 assert.equal(calls, 3);
 console.log('Cache isolation, same-output comparison and one-off retry passed');
+
+const requests = [];
+context.chat[0] = { name: 'A', mes: '<STAT>\nLocation: 山村\nSanity: 71\n</STAT>\n他说: 好。', extra: {} };
+globalThis.fetch = async (_, { body }) => {
+    requests.push(JSON.parse(body));
+    return { ok: true, json: async () => ({ choices: [{ message: { content: '[#1] 위치: 산촌\n[#2] 그가 말했다: 좋아.' } }] }) };
+};
+for (const nuance of ['balanced', 'martial', 'local']) {
+    assert.ok(await translateMessage(0, { nuance, redo: true }));
+    assert.equal(context.chat[0].extra.display_text, '<STAT>\nLocation: 산촌\nSanity: 71\n</STAT>\n그가 말했다: 좋아.');
+}
+assert.equal(requests.length, 3);
+assert.equal(new Set(requests.map(r => r.messages[0].content)).size, 3);
+for (const { messages, ...config } of requests) {
+    assert.doesNotMatch(messages.at(-1).content, /Sanity/);
+    assert.equal(messages.at(-1).content, requests[0].messages.at(-1).content);
+    assert.deepEqual(config, Object.fromEntries(Object.entries(requests[0]).filter(([k]) => k !== 'messages')));
+}

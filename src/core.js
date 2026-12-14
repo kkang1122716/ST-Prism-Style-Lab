@@ -12,7 +12,7 @@ import { legacy, resolveStyle, library } from '../lib/styles.js';
 //   p = 1 when only some paragraphs were translated.
 // - A line-level cache in IndexedDB (lib/cache.js) avoids paying twice for the same line.
 
-import { hash, segmentize, assemble, extractBodies, numbered, parseNumbered, tidy, batches, suspicious, acceptLine } from '../lib/segment.js';
+import { hash, segmentize, assemble, extractBodies, numbered, parseNumbered, tidy, batches, suspicious, acceptLine, statusBody, fixedStatus } from '../lib/segment.js';
 import { characterGuidance, buildSystem, buildUser, presetMessages, promptFor, splitWords, pairKey, LANG_LABEL, termSources, buildPolishSystem, buildPolishUser } from '../lib/prompt.js';
 import { callModel, cancelledError } from '../lib/api.js';
 import { isInLanguage, detectLanguage, sameLanguage } from '../lib/lang.js';
@@ -412,7 +412,7 @@ export function looksLikeRefusal(text) {
 export function translationTargets(source, to, only) {
     const seg = segmentize(source);
     const bodies = seg.slots.map(x => x.body);
-    let targets = (only ?? bodies.map((_, k) => k)).filter(k => k >= 0 && k < bodies.length);
+    let targets = (only ?? bodies.map((_, k) => k)).filter(k => k >= 0 && k < bodies.length && !fixedStatus(seg.slots[k]));
     let same = 0;
 
     if (S().skipSameLang) {
@@ -451,7 +451,7 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
         const left = [];
         const keyFor = cacheKeyFor(from, to, nuance, notes, speaker);
         for (const k of targets) {
-            const hit = await cacheGet(keyFor(bodies[k]));
+            const hit = statusBody(seg.slots[k], await cacheGet(keyFor(bodies[k])));
             if (hit) out[k] = hit; else left.push(k);
         }
         targets = left;
@@ -472,7 +472,7 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
             if (!map.size && sub.length === 1 && reply && !reply.includes('\n') && !looksLikeRefusal(reply)) map.set(1, reply);
             if (!map.size) refusal = reply;
             list.forEach((k, j) => {
-                const v = map.get(j + 1);
+                const v = statusBody(seg.slots[k], map.get(j + 1));
                 // Lines that lost a {{macro}} or an HTML tag are retried once, then left as the source.
                 // ('main' goes through generateRaw, which turns {{user}} etc. into names before sending.)
                 const ok = v && !suspicious(bodies[k], stripMarks(v)) ? acceptLine(bodies[k], v, { macros: s.apiMode !== 'main' }) : null;
@@ -569,7 +569,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
         if (!res.seg.slots.length || res.out.every(x => !x)) {
             if (!quiet) {
                 if (res.same) toastr.info('이미 보는 언어로 쓰여 있어서 번역하지 않았어요.', 'Prism');
-                else if (!res.seg.slots.length) toastr.info('번역할 문장이 없어요.', 'Prism');
+                else if (res.seg.slots.every(fixedStatus)) toastr.info('번역할 문장이 없어요.', 'Prism');
                 else toastr.warning('번역 결과를 받지 못했어요. 다시 시도해 주세요.', 'Prism');
             }
             return false;
