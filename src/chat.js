@@ -6,7 +6,7 @@ import { currentStyle } from './core.js';
 
 import { segmentize, assemble, diffWords, plain, tokenize, repairEdit } from '../lib/segment.js';
 import { reviewFor, reviewMatches, reviewGroups, recommend } from './recommend.js';
-import { withoutNotes, gatherFootnotes } from '../lib/notes.js';
+import { toMarked, attachNotes, withoutNotes, gatherFootnotes } from '../lib/notes.js';
 import {
     ctx, S, esc, jobs, hooks, isOurs, isForeign, isStale, prismOf, currentBodies,
     storeTranslation, dropTranslation, translateMessage, translateSlots, rememberBodies,
@@ -515,7 +515,7 @@ export async function openVersions(id) {
     const source = m.mes;
     const seg = segmentize(source);
     let st = reviewFor(m, seg);
-    let adding = false;
+    let adding = false, hideDiff = false;
     const root = popupSurface('versions');
     const countChanges = () => st.chosen.filter((text, k) => text !== st.versions[0]?.b[k]).length;
     const progress = () => {
@@ -560,7 +560,7 @@ export async function openVersions(id) {
             `<option value="${esc(id)}" ${id === st.newNuance ? 'selected' : ''}>${esc(r.name)}</option>`)].join('');
         const rows = seg.slots.map((slot, k) => {
             const cands = candidates(k);
-            if (!st.showSame && cands.length < 2 && !st.editing.has(k)) return '';
+            if (!st.showSame && cands.length < 2 && !st.editing.has(k) && !st.manual.has(k)) return '';
             const chosen = st.chosen[k];
             const custom = !cands.some(x => x.text === chosen);
             const body = st.editing.has(k)
@@ -576,12 +576,14 @@ export async function openVersions(id) {
         }).join('');
         root.innerHTML = `
             <div class="pz-pop-head"><i class="fa-solid fa-layer-group"></i><div><b>번역본 모아보기</b><small>문단마다 마음에 드는 번역을 누른 뒤 “적용”. <mark class="pz-diff">표시</mark>는 첫 후보와 달라진 곳</small></div></div>
+            <button class="menu_button pz-whole-btn" ${busy ? 'disabled' : ''}>선택한 번역 전체 고치기</button>
             <div class="pz-pills">${legend}</div>
             <div class="pz-toolbar">
                 <button class="menu_button pz-ai" ${!requests || busy ? 'disabled' : ''}><i class="fa-solid fa-wand-magic-sparkles"></i> ${run?.running ? '추천 중…' : action}</button>
                 <span class="pz-newver"><select class="text_pole pz-nuance" aria-label="새 번역본 스타일">${opts}</select>
                 <button class="menu_button pz-add" ${busy ? 'disabled' : ''}><i class="fa-solid fa-plus"></i> 새 번역본</button></span>
             </div>
+            <label class="pz-check"><input type="checkbox" class="pz-hide-diff" ${hideDiff ? 'checked' : ''}> 차이 강조 숨기기</label>
             <label class="pz-check"><input type="checkbox" class="pz-same" ${st.showSame ? 'checked' : ''}> 같은 문단도 보기 <small>(다른 문단 ${diff} / 전체 ${seg.slots.length})</small></label>
             <div class="pz-review-note" role="status">
                 ${run && !run.running ? `<strong>추천 ${count}/${items.length}개 · 현재 번역과 같음 ${same}개 · 다름 ${count - same}개</strong>
@@ -603,7 +605,17 @@ export async function openVersions(id) {
     root.addEventListener('click', async (ev) => {
         const t = ev.target.closest('button, input');
         if (!t) return;
-        if (t.matches('.pz-cand')) {
+        if (t.matches('.pz-hide-diff')) { hideDiff = t.checked; return; }
+        if (t.matches('.pz-whole-btn')) {
+            const edited = await editTogether(st.chosen);
+            if (!edited) return;
+            edited.forEach((line, k) => {
+                if (line !== st.chosen[k]) st.manual.add(k);
+                st.chosen[k] = line;
+            });
+            st.editing.clear();
+            st.showSame = true;
+        } else if (t.matches('.pz-cand')) {
             st.chosen[Number(t.dataset.k)] = t.dataset.text;
             st.manual.add(Number(t.dataset.k));
             updateCount();
@@ -736,6 +748,52 @@ function readEditable(el) {
     return out;
 }
 
+// Preserve the line mapping used by comparison and paragraph taps.
+async function editTogether(bodies) {
+    const c = ctx(), root = popupSurface('whole');
+    const parts = bodies.map(toMarked);
+    root.innerHTML = `<b>번역문 한 번에 고치기</b>
+        <small>문단은 빈 줄로 나눠요. 문단 수와 순서, 태그·역주 표시를 유지해 주세요.</small>
+        <div class="pz-replace"><input class="text_pole" placeholder="찾을 말" aria-label="찾을 말"><input class="text_pole" placeholder="바꿀 말" aria-label="바꿀 말"><button type="button" class="menu_button">모두 바꾸기</button></div>
+        <textarea class="text_pole pz-whole-text" aria-label="번역문 전체"></textarea>
+        <small role="status"></small>`;
+    const area = root.querySelector('textarea'), info = root.querySelector('[role=status]');
+    area.value = parts.map(p => p.text).join('\n\n');
+    root.querySelector('button').onclick = () => {
+        const [find, replacement] = root.querySelectorAll('input');
+        if (!find.value) return;
+        const chunks = area.value.split(find.value);
+        area.value = chunks.join(replacement.value);
+        info.textContent = `${chunks.length - 1}곳을 바꿨어요.`;
+    };
+    let after;
+    const result = await new c.Popup(root, c.POPUP_TYPE.TEXT, '', {
+        okButton: '완료', cancelButton: '취소', wide: true, large: true, allowVerticalScrolling: true, leftAlign: true,
+        onClosing: popup => {
+            if (popup.result !== c.POPUP_RESULT.AFFIRMATIVE) return true;
+            const rows = area.value.trim().split(/\n[ \t]*\n+/);
+            if (rows.length !== bodies.length) {
+                info.textContent = `문단이 ${rows.length}개예요. 원래 ${bodies.length}개에 맞춰 빈 줄을 확인해 주세요.`;
+                return false;
+            }
+            after = [];
+            const markers = t => JSON.stringify(t.match(/<[^>]+>|\{\{[^{}]*\}\}|\[\^\d+\]/g) || []);
+            for (const [i, raw] of rows.entries()) {
+                const line = raw.replace(/\s*\n\s*/g, ' ').trim();
+                const { text, notes } = parts[i];
+                if (!line || markers(text) !== markers(line)) {
+                    info.textContent = `${i + 1}번째 문단의 내용과 태그·역주 표시를 확인해 주세요.`;
+                    return false;
+                }
+                const fixed = repairEdit(text, line);
+                after.push(line === text ? bodies[i] : notes.size ? attachNotes(fixed, notes) : fixed);
+            }
+            return true;
+        },
+    }).show();
+    return result === c.POPUP_RESULT.AFFIRMATIVE ? after : null;
+}
+
 export async function openEditor(id, focus = null) {
     id = Number(id);
     const c = ctx();
@@ -743,6 +801,7 @@ export async function openEditor(id, focus = null) {
     if (!isOurs(m)) { toastr.info('Prism으로 번역한 메시지에서 고칠 수 있어요.', 'Prism'); return; }
     const seg = segmentize(m.mes);
     const before = currentBodies(m, seg);
+    const source = m.mes, displayed = m.extra.display_text;
     const show = new Set(focus?.length ? focus : seg.slots.map((_, k) => k));
 
     const root = popupSurface('editor');
@@ -753,15 +812,22 @@ export async function openEditor(id, focus = null) {
         </div>`).join('');
     root.innerHTML = `
         <div class="pz-pop-head"><i class="fa-solid fa-pen-nib"></i><div><b>번역 손수정</b><small>회색 칩은 HTML 태그·매크로라 지워도 저장할 때 제자리로 돌아와요. 짝이 깨진 *·** 같은 기호도 자동으로 닫아요.</small></div></div>
+        <button class="menu_button pz-whole-btn">번역문 전체 고치기 · 모두 바꾸기</button>
         ${focus?.length && focus.length < seg.slots.length ? '<button class="pz-link pz-show-all">모든 문단 보기</button>' : ''}
         <div class="pz-rows">${rows()}</div>`;
-    root.addEventListener('click', (ev) => {
-        if (!ev.target.closest('.pz-show-all')) return;
+    root.addEventListener('click', async (ev) => {
+        const whole = ev.target.closest('.pz-whole-btn');
+        if (!whole && !ev.target.closest('.pz-show-all')) return;
         const edits = collect();
+        if (whole) {
+            const result = await editTogether(before.map((line, k) => edits.get(k) ?? line));
+            if (!result) return;
+            result.forEach((line, k) => edits.set(k, line));
+        }
         seg.slots.forEach((_, k) => show.add(k));
         root.querySelector('.pz-rows').innerHTML = rows();
         for (const [k, v] of edits) { const el = root.querySelector(`.pz-ed[data-k="${k}"]`); if (el) el.innerHTML = editableHtml(v); }
-        ev.target.remove();
+        root.querySelector('.pz-show-all')?.remove();
     });
     root.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.matches('.pz-ed')) ev.preventDefault(); });
     root.addEventListener('paste', (ev) => {
@@ -775,7 +841,7 @@ export async function openEditor(id, focus = null) {
     const res = await new c.Popup(root, c.POPUP_TYPE.TEXT, '', { okButton: '저장', cancelButton: '취소', wide: true, large: true, allowVerticalScrolling: true, leftAlign: true }).show();
     if (res !== c.POPUP_RESULT.AFFIRMATIVE) return;
     const msg = c.chat[id];
-    if (!isOurs(msg) || msg.mes !== m.mes) { toastr.warning('그 사이 메시지가 바뀌어서 저장하지 않았어요.', 'Prism'); return; }
+    if (ctx().chat[id] !== m || !isOurs(msg) || msg.mes !== source || msg.extra.display_text !== displayed) { toastr.warning('그 사이 메시지가 바뀌어서 저장하지 않았어요.', 'Prism'); return; }
     const after = before.slice();
     let changed = 0;
     for (const [k, raw] of collect()) {
@@ -785,7 +851,7 @@ export async function openEditor(id, focus = null) {
     if (!changed) return;
     const s = S();
     const from = storyLangOf(msg.mes);
-    storeTranslation(msg, assemble(seg, after), { n: prismOf(msg).n, style: prismOf(msg).style, keepPrev: true });
+    storeTranslation(msg, assemble(seg, after), { n: prismOf(msg).n, style: prismOf(msg).style, keepPrev: true, partial: !!prismOf(msg).p });
     learnEdits(seg, before, after, from, s.viewLang);
     rerender(id);
     const saved = c.saveChat();
@@ -856,8 +922,9 @@ export async function translateInput() {
 let bulk = null; // { ids, stopped } while "translate all" runs
 
 /** Translate every untranslated message on screen. Called again while running, it stops them all. */
-export async function translateChat() {
+export async function translateChat(range = null) {
     if (bulk) {
+        if (range) return toastr.info('진행 중인 전체 번역을 먼저 멈춰 주세요.', 'Prism');
         bulk.stopped = true;
         for (const i of bulk.ids) cancelMessage(i);
         toastr.info('전체 번역을 멈췄어요.', 'Prism');
@@ -867,14 +934,16 @@ export async function translateChat() {
     const s = S();
     const ids = c.chat.map((_, i) => i).filter(i => {
         const m = c.chat[i];
-        return !m.is_system && (s.translateUser || !m.is_user) && !m.extra?.display_text && !jobs.has(i) && mesEl(i).length;
+        return !m.is_system && (s.translateUser || !m.is_user) && !jobs.has(i)
+            && (range ? i >= range.first && i <= range.last && !isForeign(m)
+                : !m.extra?.display_text && mesEl(i).length);
     });
     if (!ids.length) { toastr.info('번역할 메시지가 없어요.', 'Prism'); return; }
     const run = bulk = { ids, stopped: false };
     $('#pz_chat_all').addClass('pz-running');
     toastr.info(`${ids.length}개 메시지를 번역할게요. 버튼을 한 번 더 누르면 멈춰요.`, 'Prism');
     try {
-        const done = await Promise.all(ids.map(i => translateMessage(i, { quiet: true })));
+        const done = await Promise.all(ids.map(i => translateMessage(i, { quiet: true, redo: !!range })));
         if (!run.stopped) toastr.success(`${ids.length}개 중 ${done.filter(Boolean).length}개를 번역했어요.`, 'Prism');
     } finally {
         bulk = null;
@@ -894,11 +963,26 @@ function wantsAuto(m, type) {
     return true;
 }
 
+// History, card redraws and Prism view changes all emit RENDERED. Only consume
+// a matching new-message event once, after the host has inserted the DOM.
+let arrivals = new WeakMap();
+let newGreeting = false;
+function received(id, type) {
+    const m = ctx().chat[Number(id)];
+    if (!m) return;
+    if (type !== 'first_message' || newGreeting) arrivals.set(m, { source: m.mes, type });
+    newGreeting = false;
+}
+
 function onRendered(id, type) {
     id = Number(id);
     const m = ctx().chat[id];
     decorate(id);
     if (!m) return;
+    const arrival = arrivals.get(m);
+    arrivals.delete(m);
+    if (!arrival || arrival.source !== m.mes) return;
+    type = arrival.type ?? type;
     if (jobs.get(id)?.source === m.mes) return;     // duplicate render while the first request is in flight
     if (isOurs(m) || isForeign(m)) return;          // never touch an existing translation
     if (isStale(m)) {                                // Prism's translation of an older text
@@ -949,6 +1033,9 @@ export function registerChat() {
     }, true);
     window.addEventListener('resize', closeFloating);
 
+    if (E.CHAT_CREATED) eventSource.on(E.CHAT_CREATED, () => { newGreeting = true; });
+    if (E.MESSAGE_RECEIVED) eventSource.on(E.MESSAGE_RECEIVED, received);
+    if (E.MESSAGE_SENT) eventSource.on(E.MESSAGE_SENT, id => received(id, 'user'));
     eventSource.on(E.CHARACTER_MESSAGE_RENDERED, onRendered);
     eventSource.on(E.USER_MESSAGE_RENDERED, (id) => onRendered(id, 'user'));
     eventSource.on(E.MESSAGE_UPDATED, onUpdated);
@@ -959,6 +1046,8 @@ export function registerChat() {
     eventSource.on(E.MORE_MESSAGES_LOADED, () => decorateAll());
     eventSource.on(E.CHAT_CHANGED, () => {
         document.querySelectorAll('#chat .mes.pz-orig-view').forEach(clearOriginal);
+        arrivals = new WeakMap();
+        newGreeting = false;
         cancelAll('chat-changed');
         closeFloating();
         setTimeout(decorateAll, 0);

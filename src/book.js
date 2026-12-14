@@ -134,6 +134,7 @@ export function mergeBook(book, data, overwrite) {
         const known = new Set(voiceNames(hit).map(n => n.toLowerCase()));
         const fresh = [name, ...t(v.aliases).split(/[,，、]/)].map(t).filter(n => n && !known.has(n.toLowerCase()));
         if (fresh.length) { hit.aliases = [t(hit.aliases), ...fresh].filter(Boolean).join(', '); updated++; }
+        if (!overwrite && !t(hit.style) && t(v.style)) { hit.style = t(v.style); updated++; }
         if (overwrite) { hit.style = t(v.style) || hit.style; hit.words = t(v.words) || hit.words; updated++; }
     }
     const result = mergeTerms(book.glossary, data.glossary || [], overwrite);
@@ -192,7 +193,7 @@ async function runScan() {
     return true;
 }
 
-export async function openBook(onChange = () => {}) {
+export async function openBook(onChange = () => {}, initialTab = 'voices') {
     const c = ctx();
     let owner = bookOwner();
     if (!owner) { toastr.info('캐릭터 채팅을 열면 관리할 수 있어요.', 'Prism'); return; }
@@ -200,7 +201,7 @@ export async function openBook(onChange = () => {}) {
     const sc = s.scan;
     syncWorld();
     let generation = 0, activeScope = scope();
-    const view = { tab: 'voices', filter: '', entries: {}, busy: false, sel: new Set(), last: null };
+    const view = { tab: initialTab, filter: '', entries: {}, busy: false, sel: new Set(), last: null };
     const clearSel = () => { view.sel = new Set(); view.last = null; };
     // Bar above a list: select all shown, delete the selected, delete everything.
     const selBar = (shown, total) => `
@@ -238,7 +239,7 @@ export async function openBook(onChange = () => {}) {
                   <div class="pz-row-inline">${selBox(i)}<input class="text_pole" data-v="name" placeholder="이름 (원문 표기 그대로)" value="${esc(v.name)}">
                   <button class="menu_button pz-icon" data-del="voice" data-i="${i}" title="삭제"><i class="fa-solid fa-trash-can"></i></button></div>
                   <input class="text_pole" data-v="aliases" placeholder="다른 이름 (자, 호칭, 번역 이름 등, 쉼표로)" value="${esc(v.aliases || '')}">
-                  <textarea class="text_pole" rows="2" data-v="style" placeholder="말투 (반말/존댓말, 어미, 1인칭 등)">${esc(v.style)}</textarea>
+                  <textarea class="text_pole" rows="5" data-v="style" placeholder="말투 (반말/존댓말, 어미, 1인칭 등)">${esc(v.style)}</textarea>
                   <input class="text_pole" data-v="words" placeholder="자주 쓰는 말" value="${esc(v.words || '')}">
                 </div>`).join('') : '<div class="pz-empty">아직 없어요.</div>');
         } else if (view.tab === 'terms') {
@@ -285,7 +286,7 @@ export async function openBook(onChange = () => {}) {
                 }
             }
             body = `
-                <div class="pz-note">고른 출처를 읽고 캐릭터 말투와 고유명사를 모아요. 이미 있는 항목은 바꾸지 않고 새 항목만 더해요.</div>
+                <div class="pz-note">고른 출처를 읽고 캐릭터 말투와 고유명사를 모아요. 기존 말투는 유지해요. 다시 수집할 인물은 말투 설명만 비워 두세요.</div>
                 <label class="pz-tog"><span class="pz-tog-text">최근 대화<small>기본 출처</small></span><input type="checkbox" data-scan="chat" ${sc.chat ? 'checked' : ''}><i class="pz-tog-ui"></i></label>
                 <label class="pz-field pz-inline-field"><span>읽을 메시지 수</span><input class="text_pole" type="number" min="1" max="200" data-scan-n value="${Number(sc.chatCount) || 20}"></label>
                 <label class="pz-tog"><span class="pz-tog-text">유저 페르소나<small>현재 선택한 내 이름과 페르소나 설명을 모델에 보내요.</small></span><input type="checkbox" data-scan="persona" ${sc.persona ? 'checked' : ''}><i class="pz-tog-ui"></i></label>

@@ -9,7 +9,7 @@ import { tidy } from '../lib/segment.js';
 import { callModel, listProfiles } from '../lib/api.js';
 import { cacheCount, cacheClear } from '../lib/cache.js';
 import { textIsLight } from '../lib/color.js';
-import { ctx, S, save, esc, hooks, bookOwner, getBook, buildMessages, forEachExtra, storageStats, isOurs, chatAuto, setChatAuto, inChat, autoOn } from './core.js';
+import { ctx, S, cancelAll, save, esc, hooks, bookOwner, getBook, buildMessages, forEachExtra, storageStats, isOurs, chatAuto, setChatAuto, inChat, autoOn } from './core.js';
 import { refreshButtons, decorateAll, rerender, translateChat } from './chat.js';
 import { openBook, exportBook, importBook } from './book.js';
 
@@ -29,7 +29,7 @@ const sec = (id, icon, title, body) => `
     </section>`;
 const TABS = [
     ['tr', 'fa-language', '번역', 'lang'],
-    ['style', 'fa-feather-pointed', '문체', 'style'],
+    ['style', 'fa-feather-pointed', '문체·말투·용어', 'style'],
     ['view', 'fa-display', '화면', 'read'],
     ['model', 'fa-microchip', '모델', 'model'],
     ['prompt', 'fa-scroll', '프롬프트', 'prompt'],
@@ -93,6 +93,7 @@ function html() {
         </div>
       </div>
 
+      <button type="button" class="menu_button pz-wide" id="pz_collect"><i class="fa-solid fa-book-open"></i> 말투·용어 수집</button>
       <nav class="pz-tabs" role="tablist" aria-label="Prism 설정 묶음">${TABS.map(([id, icon, name, sum]) => `
         <button type="button" class="pz-tab" role="tab" data-tab="${id}" aria-selected="false"><span class="pz-tab-ic"><i class="fa-solid ${icon}" aria-hidden="true"></i></span><span class="pz-tab-text"><b>${name}</b><small data-sum="${sum}"></small></span></button>`).join('')}
       </nav>
@@ -101,7 +102,7 @@ function html() {
       ${pane('tr', sec('lang', 'fa-language', '언제 번역할지', `
         <div class="pz-note">이야기 언어를 <b>자동 감지</b>로 두면 메시지마다 언어를 보고, 프롬프트 카드에 그 언어 조합 칸이 있으면 그걸 써요. 언어를 정해 두었는데 다른 언어 메시지가 오면 한 번 알려 드려요.</div>
         ${tog('autoTranslate', 'AI 응답 자동 번역', '모든 채팅방의 기본값이에요. 채팅방마다 위에서 따로 정할 수 있어요')}
-        ${tog('autoGreeting', '첫 인사말(그리팅)도 자동 번역', '끄면 그리팅은 번역 버튼을 눌렀을 때만 번역해요')}
+        ${tog('autoGreeting', '첫 인사말(그리팅)도 자동 번역', '새 채팅을 만들 때만 적용해요. 기존 채팅을 다시 열 때는 요청하지 않아요.')}
         ${tog('translateUser', '내 메시지도 번역')}
         ${tog('skipSameLang', '이미 보는 언어인 문장은 건너뛰기', '줄마다 확인해서 이미 보는 언어인 줄은 그대로 둬요')}
         ${tog('retranslateOnEdit', '원문이 바뀌면 다시 번역', '메시지 수정·이어쓰기 뒤에만. 바뀌지 않은 줄은 캐시로 처리돼요')}
@@ -239,6 +240,8 @@ function html() {
 
       ${pane('store', sec('store', 'fa-database', '저장 · 캐시', `
         <label class="pz-field pz-inline-field"><span>보관할 번역본 수 <small>(현재 포함)</small></span><input class="text_pole" type="number" min="1" max="5" data-k="keepVersions" data-type="number"></label>
+        <div class="pz-sub">이 채팅 번역본 내보내기</div>
+        <div class="pz-btnrow"><button class="menu_button" id="pz_text">현재 번역 TXT</button><button class="menu_button" id="pz_history">이전 번역 포함 JSON</button></div>
         ${tog('clearAltOnMerge', '골라 합친 뒤 이전 번역본 지우기')}
         <div class="pz-sub">AI가 골라 합칠 때 기준</div>
         ${seg('mergePrefer', 'pz_mprefer', [['', '정하지 않음'], ['natural', '자연스러운 쪽'], ['literal', '원문에 가까운 쪽']])}
@@ -497,7 +500,7 @@ export function mountSettings() {
         save(); syncForm(); promptToCurrent();
     });
 
-    $('#pz_chat_all').on('click', translateChat);
+    $('#pz_chat_all').on('click', () => translateChat());
     $('#pz_profile_reload').on('click', fillProfiles);
     $('#pz_test').on('click', async function () {
         const btn = $(this).prop('disabled', true);
@@ -526,6 +529,7 @@ export function mountSettings() {
     $('#pz_prompt_reset').on('click', () => { delete S().langPrompts[promptKey()]; save(); loadPrompt(); });
     $('#pz_preview').on('click', openPreview);
 
+    $('#pz_collect').on('click', () => openBook(refreshPanel, 'scan'));
     $('#pz_book_open').on('click', () => openBook(refreshPanel));
     $('#pz_export').on('click', exportBook);
     $('#pz_import').on('click', () => $('#pz_import_file').trigger('click'));
@@ -536,14 +540,27 @@ export function mountSettings() {
         await ctx().saveChat(); decorateAll(); refreshStore();
         toastr.success('이전 번역본을 정리했어요.', 'Prism');
     });
+    $('#pz_text').on('click', () => downloadTranslations(false));
+    $('#pz_history').on('click', () => downloadTranslations(true));
     $('#pz_remove').on('click', async () => {
+        const chat = ctx().chat, first = chat[0];
         if (!await ctx().Popup.show.confirm('이 채팅의 Prism 번역을 지울까요?', '원문은 그대로예요. 다른 확장이 만든 번역은 건드리지 않아요.')) return;
+        if (ctx().chat !== chat || chat[0] !== first) return;
+        cancelAll('removed');
         forEachExtra(x => { if (x.prism) { delete x.display_text; delete x.prism; } });
         await ctx().saveChat();
+        if (ctx().chat !== chat || chat[0] !== first) return;
         ctx().chat.forEach((_, i) => { if ($(`#chat .mes[mesid="${i}"]`).length) rerender(i); });
         refreshStore();
+        await offerTranslation('채팅 번역을 지웠어요');
     });
-    $('#pz_cache_clear').on('click', async () => { await cacheClear(); refreshStore(); toastr.success('캐시를 비웠어요.', 'Prism'); });
+    $('#pz_cache_clear').on('click', async () => {
+        const first = ctx().chat[0];
+        await cacheClear();
+        refreshStore();
+        if (first && ctx().chat[0] === first) await offerTranslation('캐시를 비웠어요. 저장된 번역은 그대로예요');
+        else toastr.success('캐시를 비웠어요.', 'Prism');
+    });
 }
 
 /* ---------------- prompt preview ---------------- */
@@ -580,4 +597,55 @@ async function openPreview() {
     root.querySelector('.pz-mid').addEventListener('input', (e) => render(Number(e.target.value)));
     render(last);
     await new c.Popup(root, c.POPUP_TYPE.TEXT, '', { okButton: '닫기', wide: true, large: true, allowVerticalScrolling: true, leftAlign: true }).show();
+}
+
+function downloadTranslations(history) {
+    const rows = ctx().chat.flatMap((m, id) => isOurs(m) ? [{
+        id, name: m.name, text: m.extra.display_text, partial: !!m.extra.prism.p,
+        style: m.extra.prism.style?.name, previous: m.extra.prism.alt || [],
+    }] : []);
+    if (!rows.length) return toastr.info('현재 채팅에 저장된 Prism 번역이 없어요.', 'Prism');
+    const text = history ? JSON.stringify(rows, null, 2) : rows.map(row =>
+        `#${row.id} ${row.name || ''}${row.partial ? ' (부분 번역)' : ''}\n${row.text}`
+            .replace(/<sup>(\[\d+\])<\/sup>/g, '$1').replace(/<br>\s*<small>(\[\d+\][^<]*)<\/small>/g, '\n$1')
+    ).join('\n\n');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([text], { type: history ? 'application/json' : 'text/plain;charset=utf-8' }));
+    link.download = 'Prism-' + new Date().toISOString().replace(/[:.]/g, '-') + (history ? '.json' : '.txt');
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
+async function offerTranslation(title) {
+    const c = ctx(), messages = c.chat.slice();
+    if (!messages.length) return;
+    const root = popupSurface('range');
+    root.innerHTML = `<b>${title}</b><span>이 채팅을 지금 다시 번역할까요?</span>
+        <select class="text_pole" aria-label="번역 범위">
+            <option value="none">하지 않음</option><option value="range">범위 지정</option><option value="all">전체</option>
+        </select>
+        <div hidden>메시지 번호 (0부터 시작, 양끝 포함)
+          <label>시작<input type="number" class="text_pole" min="0" max="${messages.length - 1}" value="0"></label>
+          <label>끝<input type="number" class="text_pole" min="0" max="${messages.length - 1}" value="${messages.length - 1}"></label>
+        </div>
+        <small>전체·범위는 화면 밖과 기존 Prism 번역도 다시 요청해요. 보관 개수에 따라 이전 번역이 밀려나며 API 비용이 발생할 수 있어요. 내 메시지는 번역 설정을 따라요.</small>`;
+    const mode = root.querySelector('select');
+    mode.onchange = () => { root.querySelector('div').hidden = mode.value !== 'range'; };
+    let range;
+    const result = await new c.Popup(root, c.POPUP_TYPE.TEXT, '', {
+        okButton: '확인', cancelButton: '닫기', onClosing: popup => {
+            if (popup.result !== c.POPUP_RESULT.AFFIRMATIVE || mode.value === 'none') return true;
+            const [first, last] = mode.value === 'all' ? [0, messages.length - 1]
+                : [...root.querySelectorAll('input')].map(el => el.valueAsNumber);
+            if (![first, last].every(Number.isInteger) || first < 0 || last < first || last >= messages.length) {
+                toastr.warning('시작과 끝 번호를 확인해 주세요.', 'Prism');
+                return false;
+            }
+            range = { first, last };
+            return true;
+        },
+    }).show();
+    if (!range || mode.value === 'none' || result !== c.POPUP_RESULT.AFFIRMATIVE) return;
+    if (messages.some((m, i) => ctx().chat[i] !== m)) return toastr.warning('채팅이 바뀌어 요청하지 않았어요.', 'Prism');
+    await translateChat(range);
 }

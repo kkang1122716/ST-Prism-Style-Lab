@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { scanMaterial, syncWorld } from '../src/book.js';
+import { mergeBook, scanMaterial, syncWorld } from '../src/book.js';
 import { S } from '../src/core.js';
 import { cleanTerms, directionalTerms } from '../lib/book-terms.js';
 import { buildSystem } from '../lib/prompt.js';
@@ -50,3 +50,7 @@ assert.match(system('Chinese','Korean','子龍'), /子龍 → 자룡/);
 assert.match(system('Chinese','Korean','子龍'), /Chinese prose into Korean/);
 assert.doesNotMatch(system('English','Korean','Hi'), /Chinese prose into Korean/);
 console.log('World selection, independent given names and directional glossary passed');
+
+const profiles = { glossary: [], voices: [{ name: 'Alex', style: '직접 작성' }, { name: 'Lee', style: '' }] };
+mergeBook(profiles, { voices: [{ name: 'Alex', style: '대체' }, { name: 'Lee', style: '새로 수집' }] }, false);
+assert.deepEqual(profiles.voices.map(v => v.style), ['직접 작성', '새로 수집']);
