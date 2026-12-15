@@ -47,8 +47,8 @@ const system = (sourceLang,targetLang,text) => buildSystem({sourceLang,targetLan
 assert.match(system('Korean','Chinese (Simplified)','자룡'), /자룡 → 子龍/);
 assert.match(system('Korean','English','조자룡'), /조자룡 → Zhao Zilong/);
 assert.match(system('Chinese','Korean','子龍'), /子龍 → 자룡/);
-assert.match(system('Chinese','Korean','子龍'), /Chinese prose into Korean/);
-assert.doesNotMatch(system('English','Korean','Hi'), /Chinese prose into Korean/);
+assert.match(system('Chinese','Korean','子龍'), /Chinese → Korean/);
+assert.doesNotMatch(system('English','Korean','Hi'), /Chinese → Korean/);
 console.log('World selection, independent given names and directional glossary passed');
 
 const profiles = { glossary: [], voices: [{ name: 'Alex', style: '직접 작성' }, { name: 'Lee', style: '' }] };

@@ -30,16 +30,16 @@ const opts = { settings, text: source, book, sourceLang: from, targetLang: to };
 
 function checkRules(text) {
     assert.equal(text.split(fidelity).length, 2);
-    assert.match(text, /subject, action, object and modifiers/);
-    assert.match(text, /physical force, emotional intensity and judgment/);
-    assert.match(text, /speaker, listener and anyone discussed/);
-    assert.match(text, /nicknames, courtesy names and titles/);
+    assert.match(text, /subject and object of each clause/);
+    assert.match(text, /Preserve intensity/);
+    assert.match(text, /speaker and listener of every utterance/);
+    assert.match(text, /nicknames, courtesy names, titles/);
     assert.match(text, /임 선생을 높여 부름/);
     assert.match(text, /林先生 → 임 선생/);
     assert.doesNotMatch(text, /UNRELATED|林公/);
 }
 for (const nuance of Object.keys(builtins)) checkRules(buildSystem({ ...opts, nuance }));
-assert.match(buildSystem(opts), /주어와 서술어/);
+assert.match(buildSystem(opts), /뜻을 이해한 뒤 한국어로 다시 쓴다/);
 assert.match(SCAN_DEFAULT, /separate entries even for one person/);
 assert.equal(characterGuidance({ ...opts, settings: { useBook: false } }), '');
 checkRules(buildMergeSystem(to, 'natural', characterGuidance(opts)));
