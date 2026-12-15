@@ -61,11 +61,27 @@ const SCAN_CHUNK = 30000;
  * @returns {Promise<string[]>}
  */
 export async function scanMaterial() {
+    return (await scanInputs()).chunks;
+}
+
+export async function scanInputs() {
     const c = ctx();
     const s = S();
     syncWorld();
     const sc = structuredClone(s.scan);
-    const sub = (t) => { try { return c.substituteParams(String(t || '')); } catch { return String(t || ''); } };
+    // Snapshot the allowed messages before awaiting world-info reads.
+    const count = sc.chat ? Math.max(0, Math.trunc(Number(sc.chatCount) || 0)) : 0;
+    const messages = count ? c.chat.filter(m => !m.is_system && m.mes).slice(-count)
+        .map(({ name, mes, is_user }) => ({ name, mes, is_user })) : [];
+    const sample = messages.filter(m => !m.is_user).slice(-5).map(m => narrative(m.mes)).join('\n');
+    const storyLang = (sample && detectLanguage(sample, 5)) || (s.storyLang === 'Auto' ? '' : s.storyLang);
+    const sub = value => {
+        const text = String(value || '');
+        // Full macro expansion can read chat history through e.g. {{lastMessage}}.
+        if (!count) return text.replace(/\{\{\s*(user|char)\s*\}\}/gi, (token, key) =>
+            (key.toLowerCase() === 'user' ? c.name1 : c.name2) || token);
+        try { return c.substituteParams(text); } catch { return text; }
+    };
     const parts = [];
     if (sc.persona) {
         const persona = String(c.powerUserSettings?.persona_description ?? c.getCharacterCardFields?.()?.persona ?? '').trim();
@@ -93,19 +109,11 @@ export async function scanMaterial() {
             for (const e of entries) parts.push(`### World info: ${name}\n[${e.title}]\n${sub(e.content)}`);
         }
     }
-    if (sc.chat && Number(sc.chatCount) > 0) {
-        const recent = c.chat.filter(m => !m.is_system && m.mes).slice(-Number(sc.chatCount)).map(m => `${m.name}: ${m.mes}`).join('\n\n');
-        if (recent) parts.push(`### Recent story\n${recent.slice(-15000)}`);
-        return packScan(parts, SCAN_CHUNK);
+    if (messages.length) {
+        const recent = messages.map(m => `${m.name}: ${m.mes}`).join('\n\n');
+        parts.push(`### Recent story\n${recent.slice(-15000)}`);
     }
-    // A persona-only request must not silently include unrelated messages.
-    if (!sc.card && !sc.world) return packScan(parts, SCAN_CHUNK);
-    // Without the chat, the model cannot see how the story itself writes names
-    // (陈宫 or 陳宮 or Chen Gong). A short piece of the latest replies goes with every request.
-    const story = c.chat.filter(m => !m.is_user && !m.is_system && m.mes).slice(-3).map(m => proseOnly(m.mes)).join('\n').trim().slice(-2500);
-    if (!story) return packScan(parts, SCAN_CHUNK);
-    const head = `### Story sample (shows how the story writes names; match it)\n${story}\n\n`;
-    return packScan(parts, SCAN_CHUNK - head.length).map(x => head + x);
+    return { chunks: packScan(parts, SCAN_CHUNK), storyLang };
 }
 
 
@@ -142,14 +150,6 @@ export function mergeBook(book, data, overwrite) {
     return { added: added + result.added, updated: updated + result.updated };
 }
 
-/** The language the story is written in, read from the chat's recent replies, or the setting. */
-function scanStoryLang() {
-    const s = S();
-    const seen = detectLanguage(recentStory(), 5);
-    if (seen) return seen;
-    return s.storyLang && s.storyLang !== 'Auto' ? s.storyLang : '';
-}
-
 async function runScan() {
     const s = S();
     if (!bookOwner()) { toastr.info('캐릭터 채팅에서 쓸 수 있어요.', 'Prism'); return false; }
@@ -163,9 +163,8 @@ async function runScan() {
         return true;
     };
     const depth = s.scan.voiceDepth;
-    const chunks = await scanMaterial();
+    const { chunks, storyLang } = await scanInputs();
     if (stale()) return false;
-    const storyLang = scanStoryLang();
     if (!chunks.length) { toastr.info('고른 출처에 읽을 내용이 없어요.', 'Prism'); return false; }
     let added = 0, failed = 0, skipped = 0, lastError = '';
     for (let i = 0; i < chunks.length; i++) {
@@ -293,8 +292,8 @@ export async function openBook(onChange = () => {}, initialTab = 'voices') {
                 <div class="pz-seg">${Object.entries(VOICE_DEPTHS).map(([key, item]) => `<label><input type="radio" name="pz_voice_depth" value="${key}" ${depth === key ? 'checked' : ''}><span>${item.label}</span></label>`).join('')}</div>
                 <div class="pz-note">인물당 약 ${mode.size}자 · ${mode.examples}. 자료가 부족하면 더 짧아져요.${depth === 'detailed' ? ' 평소 말투와 상대·상황별 어미, 자칭, 호칭 변화를 정리해요. 번역할 때 입력 토큰이 늘 수 있어요.' : ''}</div>
                 <div class="pz-note">기존 말투는 유지해요. 다시 수집할 인물은 말투 설명만 비워 두세요.</div>
-                <label class="pz-tog"><span class="pz-tog-text">최근 대화<small>기본 출처</small></span><input type="checkbox" data-scan="chat" ${sc.chat ? 'checked' : ''}><i class="pz-tog-ui"></i></label>
-                <label class="pz-field pz-inline-field"><span>읽을 메시지 수</span><input class="text_pole" type="number" min="1" max="200" data-scan-n value="${Number(sc.chatCount) || 20}"></label>
+                <label class="pz-tog"><span class="pz-tog-text">최근 대화<small>끄면 이름 표기와 언어 판별에도 대화를 쓰지 않아요.</small></span><input type="checkbox" data-scan="chat" ${sc.chat ? 'checked' : ''}><i class="pz-tog-ui"></i></label>
+                <label class="pz-field pz-inline-field"><span>읽을 메시지 수</span><input class="text_pole" type="number" min="1" max="200" data-scan-n ${sc.chat ? '' : 'disabled'} value="${Number(sc.chatCount) || 20}"></label>
                 <label class="pz-tog"><span class="pz-tog-text">유저 페르소나<small>현재 선택한 내 이름과 페르소나 설명을 모델에 보내요.</small></span><input type="checkbox" data-scan="persona" ${sc.persona ? 'checked' : ''}><i class="pz-tog-ui"></i></label>
                 <label class="pz-tog"><span class="pz-tog-text">캐릭터 설명<small>설명·성격·시나리오·첫 메시지·예시 대화</small></span><input type="checkbox" data-scan="card" ${sc.card ? 'checked' : ''}><i class="pz-tog-ui"></i></label>
                 <label class="pz-tog"><span class="pz-tog-text">월드인포</span><input type="checkbox" data-scan="world" ${sc.world ? 'checked' : ''}><i class="pz-tog-ui"></i></label>
@@ -305,7 +304,7 @@ export async function openBook(onChange = () => {}, initialTab = 'voices') {
                   <textarea class="text_pole pz-scan-text" rows="12" data-scan-prompt>${esc(String(s.scanPrompt || '').trim() || SCAN_DEFAULT)}</textarea>
                   <button class="menu_button" data-scan-reset><i class="fa-solid fa-rotate-left"></i> 기본값으로</button>
                   <div class="pz-sub">선택한 말투 분량 지침</div><pre class="pz-fixed-text">${esc(voiceDepthRule(depth))}</pre>
-                  <div class="pz-sub">답 형식 (고정: 확장이 읽는 모양이라 바꿀 수 없어요)</div><pre class="pz-fixed-text">${esc(SCAN_FORMAT.replace('{{story_rule}}', '- (이야기 언어: 최근 대화에서 알아낸 언어로 이름과 용어를 적으라는 줄이 여기 들어가요)'))}</pre>
+                  <div class="pz-sub">답 형식 (고정: 확장이 읽는 모양이라 바꿀 수 없어요)</div><pre class="pz-fixed-text">${esc(SCAN_FORMAT.replace('{{story_rule}}', '- (이야기 언어: 선택한 대화에서 감지하거나 설정한 언어로 이름과 용어를 적으라는 줄이 여기 들어가요)'))}</pre>
                 </details>
                 <button class="menu_button pz-wide pz-go" ${view.busy ? 'disabled' : ''}><i class="fa-solid ${view.busy ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}"></i> 이 설정으로 수집</button>`;
         }
