@@ -150,7 +150,29 @@ export function mergeBook(book, data, overwrite) {
     return { added: added + result.added, updated: updated + result.updated };
 }
 
-async function runScan() {
+// Split output before splitting a character's evidence. Existing large inputs
+// already have separate requests, so avoid multiplying those by four.
+const passes = {
+    first: ['말투 전반', 'Return setting and voices only. In order of first appearance, cover the first half of speakers (round up).'],
+    rest: ['말투 후반', 'Return only voices of remaining speakers. Exclude speakers already collected in the supplied list.'],
+    names: ['인명·호칭', 'Return glossary only for personal names, nicknames and forms of address including titles.'],
+    terms: ['기타 용어', 'Return glossary only for all other terms, excluding personal names, nicknames and forms of address including titles.'],
+    voices: ['말투', 'Return setting and all voices only.'],
+    glossary: ['용어', 'Return glossary only for all categories.'],
+    all: ['말투·용어', ''],
+};
+
+function scanJobs(chunks) {
+    const longest = chunks.indexOf(chunks.reduce((a, b) => a.length >= b.length ? a : b));
+    return chunks.flatMap((text, index) => {
+        const steps = chunks.length === 1 ? ['first', 'rest', 'names', 'terms']
+            : chunks.length === 2 || (chunks.length === 3 && index === longest)
+                ? ['voices', 'glossary'] : ['all'];
+        return steps.map(step => ({ text, step }));
+    });
+}
+
+export async function runScan(progress = () => {}) {
     const s = S();
     if (!bookOwner()) { toastr.info('캐릭터 채팅에서 쓸 수 있어요.', 'Prism'); return false; }
     if (!s.scan.chat && !s.scan.card && !s.scan.persona && !s.scan.world) { toastr.info('수집할 출처를 하나 이상 골라 주세요.', 'Prism'); return false; }
@@ -166,30 +188,46 @@ async function runScan() {
     const { chunks, storyLang } = await scanInputs();
     if (stale()) return false;
     if (!chunks.length) { toastr.info('고른 출처에 읽을 내용이 없어요.', 'Prism'); return false; }
-    let added = 0, failed = 0, skipped = 0, lastError = '';
-    for (let i = 0; i < chunks.length; i++) {
+    const jobs = scanJobs(chunks);
+    const system = buildScanSystem(target, s.scanPrompt, storyLang, depth);
+    let added = 0, saved = 0, skipped = 0;
+    const failures = [];
+    let collected = [];
+    for (const [i, { text, step }] of jobs.entries()) {
         if (stale()) return false;
-        if (chunks.length > 1) toastr.info(`${i + 1} / ${chunks.length} 읽는 중…`, 'Prism', { timeOut: 2500 });
+        const [label, rule] = passes[step];
+        progress(`${i + 1}/${jobs.length} · ${label} 수집 중 · ${saved}회 저장`);
         try {
-            const reply = await callModel(s, [{ role: 'system', content: buildScanSystem(s.viewLang, s.scanPrompt, storyLang, depth) }, { role: 'user', content: chunks[i] }], { maxTokens: Math.max(8000, Number(s.maxTokens) || 0) });
+            const scopeRule = step === 'rest' && !collected.length ? 'Return setting and voices only for the second half of speakers in order of first appearance (skip the first half, rounded up).' : rule;
+            const task = scopeRule ? `\n\nScope for this request: ${scopeRule} Use [] or "" for unrequested fields.` : '';
+            const list = step === 'rest' && collected.length ? `Already collected speakers: ${JSON.stringify(collected)}\n\n` : '';
+            const reply = await callModel(s, [{ role: 'system', content: system + task }, { role: 'user', content: list + text }], { maxTokens: Math.max(8000, Number(s.maxTokens) || 0) });
             if (stale()) return false;
             const data = parseJsonObject(reply);
-            const result = scanTerms(data.glossary);
+            const voices = ['names', 'terms', 'glossary'].includes(step) ? [] : (data.voices || []);
+            const result = scanTerms(['first', 'rest', 'voices'].includes(step) ? [] : data.glossary);
             skipped += result.skipped;
             const book = getBook(true);
-            const story = narrative(chunks[i]);
-            const voices = [...book.voices, ...(data.voices || [])];
-            const glossary = cleanTerms(result.terms, { target, story, voices, collecting: true });
-            added += mergeBook(book, { ...data, glossary }, false).added;
+            const glossary = cleanTerms(result.terms, { target, story: narrative(text), voices: [...book.voices, ...voices], collecting: true });
+            added += mergeBook(book, { setting: data.setting, voices, glossary }, false).added;
             save();
+            saved++;
+            if (step === 'first') collected = voices.map(v => v.name).filter(Boolean);
         } catch (e) {
-            failed++;
-            lastError = String(e.message || e);
+            if (e.name === 'AbortError') {
+                toastr.info(`수집을 중단했어요. 완료한 ${saved}회 결과는 저장했어요.`, 'Prism');
+                return false;
+            }
+            failures.push(`${i + 1}회(${label}) · ${String(e.message || e)}`);
         }
     }
-    if (failed === chunks.length) { toastr.error(lastError, '수집 실패'); return false; }
+    if (failures.length) {
+        const message = `${jobs.length}회 중 ${saved}회 저장 · 실패 ${failures.join(', ')}`;
+        if (!saved) { toastr.error(message, '수집 실패'); return false; }
+        toastr.warning(message, '일부 수집 실패');
+    }
     if (skipped) toastr.warning(`원문 표기가 섞였거나 비어 있는 용어 ${skipped}줄은 저장하지 않았어요.`, 'Prism');
-    toastr.success(`새 항목 ${added}개를 모았어요.` + (failed ? ` (${chunks.length}번 중 ${failed}번은 실패: ${lastError})` : ''), 'Prism');
+    if (!failures.length) toastr.success(`새 항목 ${added}개를 모았어요.`, 'Prism');
     return true;
 }
 
@@ -306,6 +344,7 @@ export async function openBook(onChange = () => {}, initialTab = 'voices') {
                   <div class="pz-sub">선택한 말투 분량 지침</div><pre class="pz-fixed-text">${esc(voiceDepthRule(depth))}</pre>
                   <div class="pz-sub">답 형식 (고정: 확장이 읽는 모양이라 바꿀 수 없어요)</div><pre class="pz-fixed-text">${esc(SCAN_FORMAT.replace('{{story_rule}}', '- (이야기 언어: 선택한 대화에서 감지하거나 설정한 언어로 이름과 용어를 적으라는 줄이 여기 들어가요)'))}</pre>
                 </details>
+                <div class="pz-note">4회로 나눠 요청하고 매번 저장해요. 자료가 많으면 4회를 넘을 수 있어요. 요청마다 API 비용이 발생할 수 있어요.</div>
                 <button class="menu_button pz-wide pz-go" ${view.busy ? 'disabled' : ''}><i class="fa-solid ${view.busy ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}"></i> 이 설정으로 수집</button>`;
         }
         if (generation !== version) return;
@@ -435,7 +474,7 @@ export async function openBook(onChange = () => {}, initialTab = 'voices') {
             t.disabled = true;
             t.textContent = '수집 중…';
             try {
-                if (await runScan()) { view.tab = 'voices'; clearSel(); }
+                if (await runScan(message => { t.textContent = message; })) { view.tab = 'voices'; clearSel(); }
             } catch (e) { toastr.error(String(e.message || e), '수집 실패'); }
             finally { view.busy = false; }
         } else return;
