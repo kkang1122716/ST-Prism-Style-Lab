@@ -51,15 +51,20 @@ async function worldEntries(name) {
         .map(e => ({ uid: String(e.uid), title: e.comment || (e.key || []).join(', ') || `#${e.uid}`, content: e.content }));
 }
 
-/** How much one collecting request reads. Longer material goes in several requests. */
-const SCAN_CHUNK = 30000;
+const SCAN_SIZES = [2000, 5000, 8000, 12000, 20000, 30000];
+const scanSize = sc => SCAN_SIZES.includes(Number(sc.chunkSize)) ? Number(sc.chunkSize) : 8000;
 
-/**
- * The chosen sources as pieces (one card, one world-info entry, the recent chat), packed
- * into requests of at most SCAN_CHUNK characters. Nothing is cut off: a source that does
- * not fit goes into the next request, so every character and entry gets read.
- * @returns {Promise<string[]>}
- */
+// Keep the source identity on continuations of a long card or world entry.
+function packSources(parts, size) {
+    const pieces = parts.flatMap(part => {
+        if (part.length <= size) return [part];
+        const header = part.match(/^### [^\n]+\n(?:\[[^\n]*\]\n)?/)?.[0];
+        if (!header || header.length > size / 2) return [part];
+        return packScan([part.slice(header.length)], size - header.length).map(body => header + body);
+    });
+    return packScan(pieces, size);
+}
+
 export async function scanMaterial() {
     return (await scanInputs()).chunks;
 }
@@ -113,7 +118,7 @@ export async function scanInputs() {
         const recent = messages.map(m => `${m.name}: ${m.mes}`).join('\n\n');
         parts.push(`### Recent story\n${recent.slice(-15000)}`);
     }
-    return { chunks: packScan(parts, SCAN_CHUNK), storyLang };
+    return { chunks: packSources(parts, scanSize(sc)), storyLang };
 }
 
 
@@ -150,28 +155,6 @@ export function mergeBook(book, data, overwrite) {
     return { added: added + result.added, updated: updated + result.updated };
 }
 
-// Split output before splitting a character's evidence. Existing large inputs
-// already have separate requests, so avoid multiplying those by four.
-const passes = {
-    first: ['말투 전반', 'Return setting and voices only. In order of first appearance, cover the first half of speakers (round up).'],
-    rest: ['말투 후반', 'Return only voices of remaining speakers. Exclude speakers already collected in the supplied list.'],
-    names: ['인명·호칭', 'Return glossary only for personal names, nicknames and forms of address including titles.'],
-    terms: ['기타 용어', 'Return glossary only for all other terms, excluding personal names, nicknames and forms of address including titles.'],
-    voices: ['말투', 'Return setting and all voices only.'],
-    glossary: ['용어', 'Return glossary only for all categories.'],
-    all: ['말투·용어', ''],
-};
-
-function scanJobs(chunks) {
-    const longest = chunks.indexOf(chunks.reduce((a, b) => a.length >= b.length ? a : b));
-    return chunks.flatMap((text, index) => {
-        const steps = chunks.length === 1 ? ['first', 'rest', 'names', 'terms']
-            : chunks.length === 2 || (chunks.length === 3 && index === longest)
-                ? ['voices', 'glossary'] : ['all'];
-        return steps.map(step => ({ text, step }));
-    });
-}
-
 export async function runScan(progress = () => {}) {
     const s = S();
     if (!bookOwner()) { toastr.info('캐릭터 채팅에서 쓸 수 있어요.', 'Prism'); return false; }
@@ -188,41 +171,34 @@ export async function runScan(progress = () => {}) {
     const { chunks, storyLang } = await scanInputs();
     if (stale()) return false;
     if (!chunks.length) { toastr.info('고른 출처에 읽을 내용이 없어요.', 'Prism'); return false; }
-    const jobs = scanJobs(chunks);
     const system = buildScanSystem(target, s.scanPrompt, storyLang, depth);
     let added = 0, saved = 0, skipped = 0;
     const failures = [];
-    let collected = [];
-    for (const [i, { text, step }] of jobs.entries()) {
+    for (const [i, text] of chunks.entries()) {
         if (stale()) return false;
-        const [label, rule] = passes[step];
-        progress(`${i + 1}/${jobs.length} · ${label} 수집 중 · ${saved}회 저장`);
+        progress(`${i + 1}/${chunks.length} · ${text.length.toLocaleString('ko-KR')}자 수집 중 · ${saved}회 저장`);
         try {
-            const scopeRule = step === 'rest' && !collected.length ? 'Return setting and voices only for the second half of speakers in order of first appearance (skip the first half, rounded up).' : rule;
-            const task = scopeRule ? `\n\nScope for this request: ${scopeRule} Use [] or "" for unrequested fields.` : '';
-            const list = step === 'rest' && collected.length ? `Already collected speakers: ${JSON.stringify(collected)}\n\n` : '';
-            const reply = await callModel(s, [{ role: 'system', content: system + task }, { role: 'user', content: list + text }], { maxTokens: Math.max(8000, Number(s.maxTokens) || 0) });
+            const reply = await callModel(s, [{ role: 'system', content: system }, { role: 'user', content: text }], { maxTokens: Math.max(8000, Number(s.maxTokens) || 0) });
             if (stale()) return false;
             const data = parseJsonObject(reply);
-            const voices = ['names', 'terms', 'glossary'].includes(step) ? [] : (data.voices || []);
-            const result = scanTerms(['first', 'rest', 'voices'].includes(step) ? [] : data.glossary);
+            const result = scanTerms(data.glossary);
             skipped += result.skipped;
             const book = getBook(true);
-            const glossary = cleanTerms(result.terms, { target, story: narrative(text), voices: [...book.voices, ...voices], collecting: true });
-            added += mergeBook(book, { setting: data.setting, voices, glossary }, false).added;
+            const voices = [...book.voices, ...(data.voices || [])];
+            const glossary = cleanTerms(result.terms, { target, story: narrative(text), voices, collecting: true });
+            added += mergeBook(book, { ...data, glossary }, false).added;
             save();
             saved++;
-            if (step === 'first') collected = voices.map(v => v.name).filter(Boolean);
         } catch (e) {
             if (e.name === 'AbortError') {
                 toastr.info(`수집을 중단했어요. 완료한 ${saved}회 결과는 저장했어요.`, 'Prism');
                 return false;
             }
-            failures.push(`${i + 1}회(${label}) · ${String(e.message || e)}`);
+            failures.push(`${i + 1}회 · ${String(e.message || e)}`);
         }
     }
     if (failures.length) {
-        const message = `${jobs.length}회 중 ${saved}회 저장 · 실패 ${failures.join(', ')}`;
+        const message = `${chunks.length}회 중 ${saved}회 저장 · 실패 ${failures.join(', ')}`;
         if (!saved) { toastr.error(message, '수집 실패'); return false; }
         toastr.warning(message, '일부 수집 실패');
     }
@@ -330,6 +306,10 @@ export async function openBook(onChange = () => {}, initialTab = 'voices') {
                 <div class="pz-seg">${Object.entries(VOICE_DEPTHS).map(([key, item]) => `<label><input type="radio" name="pz_voice_depth" value="${key}" ${depth === key ? 'checked' : ''}><span>${item.label}</span></label>`).join('')}</div>
                 <div class="pz-note">인물당 약 ${mode.size}자 · ${mode.examples}. 자료가 부족하면 더 짧아져요.${depth === 'detailed' ? ' 평소 말투와 상대·상황별 어미, 자칭, 호칭 변화를 정리해요. 번역할 때 입력 토큰이 늘 수 있어요.' : ''}</div>
                 <div class="pz-note">기존 말투는 유지해요. 다시 수집할 인물은 말투 설명만 비워 두세요.</div>
+                <label class="pz-field"><span>한 번에 보낼 자료 분량</span>
+                    <select class="text_pole" name="pz_scan_size">${SCAN_SIZES.map(n => `<option value="${n}" ${scanSize(sc) === n ? 'selected' : ''}>${n.toLocaleString('ko-KR')}자${n === 8000 ? ' (기본)' : ''}</option>`).join('')}</select>
+                </label>
+                <div class="pz-note">출처와 항목 단위로 묶고 긴 항목만 나눠요. 매회 저장해요. 타임아웃이 나면 분량을 줄여 보세요. 호출 횟수와 비용이 늘 수 있어요.</div>
                 <label class="pz-tog"><span class="pz-tog-text">최근 대화<small>끄면 이름 표기와 언어 판별에도 대화를 쓰지 않아요.</small></span><input type="checkbox" data-scan="chat" ${sc.chat ? 'checked' : ''}><i class="pz-tog-ui"></i></label>
                 <label class="pz-field pz-inline-field"><span>읽을 메시지 수</span><input class="text_pole" type="number" min="1" max="200" data-scan-n ${sc.chat ? '' : 'disabled'} value="${Number(sc.chatCount) || 20}"></label>
                 <label class="pz-tog"><span class="pz-tog-text">유저 페르소나<small>현재 선택한 내 이름과 페르소나 설명을 모델에 보내요.</small></span><input type="checkbox" data-scan="persona" ${sc.persona ? 'checked' : ''}><i class="pz-tog-ui"></i></label>
@@ -344,7 +324,6 @@ export async function openBook(onChange = () => {}, initialTab = 'voices') {
                   <div class="pz-sub">선택한 말투 분량 지침</div><pre class="pz-fixed-text">${esc(voiceDepthRule(depth))}</pre>
                   <div class="pz-sub">답 형식 (고정: 확장이 읽는 모양이라 바꿀 수 없어요)</div><pre class="pz-fixed-text">${esc(SCAN_FORMAT.replace('{{story_rule}}', '- (이야기 언어: 선택한 대화에서 감지하거나 설정한 언어로 이름과 용어를 적으라는 줄이 여기 들어가요)'))}</pre>
                 </details>
-                <div class="pz-note">4회로 나눠 요청하고 매번 저장해요. 자료가 많으면 4회를 넘을 수 있어요. 요청마다 API 비용이 발생할 수 있어요.</div>
                 <button class="menu_button pz-wide pz-go" ${view.busy ? 'disabled' : ''}><i class="fa-solid ${view.busy ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}"></i> 이 설정으로 수집</button>`;
         }
         if (generation !== version) return;
@@ -370,6 +349,7 @@ export async function openBook(onChange = () => {}, initialTab = 'voices') {
             const set = new Set(sc.worldBooks); if (t.checked) set.add(t.dataset.wbook); else { set.delete(t.dataset.wbook); delete sc.worldPicked[t.dataset.wbook]; }
             sc.worldBooks = [...set]; save(); await render(); return;
         }
+        if (t.name === 'pz_scan_size') { sc.chunkSize = Number(t.value); save(); return; }
         if (t.name === 'pz_voice_depth') { sc.voiceDepth = t.value; save(); await render(); return; }
         if (t.name === 'pz_wmode') { sc.worldMode = t.value; save(); await render(); return; }
         if (t.dataset.entry) {

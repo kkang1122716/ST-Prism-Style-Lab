@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { S, getBook } from '../src/core.js';
-import { runScan } from '../src/book.js';
+import { runScan, scanMaterial } from '../src/book.js';
 
 let calls = 0, saves = 0;
 const warnings = [];
@@ -16,7 +16,7 @@ const c = {
         assert.equal(getBook().voices[0].style, '반말');
         if (calls === 2) {
             assert.equal(saves, 1);
-            assert.match(prompt[1].content, /Already collected speakers: \["Alice"\]/);
+            assert.ok(prompt[1].content.startsWith("### Character card: A"));
             throw Error('timeout');
         }
         if (calls === 3) return JSON.stringify({ glossary: [{ src: 'Bob', dst: '밥' }] });
@@ -29,6 +29,15 @@ const s = S();
 s.apiMode = 'main';
 s.viewLang = 'Korean';
 Object.assign(s.scan, { chat: false, card: true, persona: false, world: false });
+assert.equal((await scanMaterial()).length, 1);
+c.characters[0].description = 'Alice Bob London ' + 'x'.repeat(6500);
+for (const [size, count] of [[8000, 1], [5000, 2], [2000, 4]]) {
+    s.scan.chunkSize = size;
+    const chunks = await scanMaterial();
+    assert.equal(chunks.length, count);
+    assert.ok(chunks.every(text => text.length <= size));
+    assert.equal(chunks.map(text => text.split('\n')[1]).join(''), c.characters[0].description);
+}
 assert.equal(await runScan(), true);
 assert.equal(calls, 4);
 assert.equal(saves, 3);
