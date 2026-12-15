@@ -3,7 +3,7 @@ import { popupSurface } from './surface.js';
 // The voice & glossary manager: per-character voices, glossary, examples and story
 // background, collecting them from cards, world info and chat, and import / export.
 
-import { buildScanSystem, SCAN_DEFAULT, SCAN_FORMAT, voiceNames } from '../lib/prompt.js';
+import { VOICE_DEPTHS, voiceDepthRule, buildScanSystem, SCAN_DEFAULT, SCAN_FORMAT, voiceNames } from '../lib/prompt.js';
 import { compactGlossary, mergeTerms, scanTerms } from '../lib/glossary.js';
 import { parseJsonObject, packScan } from '../lib/segment.js';
 import { detectLanguage, proseOnly } from '../lib/lang.js';
@@ -162,6 +162,7 @@ async function runScan() {
         toastr.warning('채팅이나 수집 대상이 바뀌어 남은 수집을 중단했어요.', 'Prism');
         return true;
     };
+    const depth = s.scan.voiceDepth;
     const chunks = await scanMaterial();
     if (stale()) return false;
     const storyLang = scanStoryLang();
@@ -171,7 +172,7 @@ async function runScan() {
         if (stale()) return false;
         if (chunks.length > 1) toastr.info(`${i + 1} / ${chunks.length} 읽는 중…`, 'Prism', { timeOut: 2500 });
         try {
-            const reply = await callModel(s, [{ role: 'system', content: buildScanSystem(s.viewLang, s.scanPrompt, storyLang) }, { role: 'user', content: chunks[i] }], { maxTokens: Math.max(8000, Number(s.maxTokens) || 0) });
+            const reply = await callModel(s, [{ role: 'system', content: buildScanSystem(s.viewLang, s.scanPrompt, storyLang, depth) }, { role: 'user', content: chunks[i] }], { maxTokens: Math.max(8000, Number(s.maxTokens) || 0) });
             if (stale()) return false;
             const data = parseJsonObject(reply);
             const result = scanTerms(data.glossary);
@@ -268,6 +269,8 @@ export async function openBook(onChange = () => {}, initialTab = 'voices') {
                   <textarea class="text_pole" rows="2" data-x="dst" placeholder="내가 고친 번역">${esc(e.dst)}</textarea>
                 </div>`).join('') : '<div class="pz-empty">아직 없어요. 메시지 버튼의 “손수정”으로 번역을 고치면 모여요.</div>');
         } else {
+            const depth = Object.hasOwn(VOICE_DEPTHS, sc.voiceDepth) ? sc.voiceDepth : 'balanced';
+            const mode = VOICE_DEPTHS[depth];
             const books = knownBooks();
             const entryList = async (name) => {
                 view.entries[name] ??= await worldEntries(name).catch(() => []);
@@ -286,7 +289,10 @@ export async function openBook(onChange = () => {}, initialTab = 'voices') {
                 }
             }
             body = `
-                <div class="pz-note">고른 출처를 읽고 캐릭터 말투와 고유명사를 모아요. 기존 말투는 유지해요. 다시 수집할 인물은 말투 설명만 비워 두세요.</div>
+                <div class="pz-sub">말투 수집 분량</div>
+                <div class="pz-seg">${Object.entries(VOICE_DEPTHS).map(([key, item]) => `<label><input type="radio" name="pz_voice_depth" value="${key}" ${depth === key ? 'checked' : ''}><span>${item.label}</span></label>`).join('')}</div>
+                <div class="pz-note">인물당 약 ${mode.size}자 · ${mode.examples}. 자료가 부족하면 더 짧아져요.${depth === 'detailed' ? ' 평소 말투와 상대·상황별 어미, 자칭, 호칭 변화를 정리해요. 번역할 때 입력 토큰이 늘 수 있어요.' : ''}</div>
+                <div class="pz-note">기존 말투는 유지해요. 다시 수집할 인물은 말투 설명만 비워 두세요.</div>
                 <label class="pz-tog"><span class="pz-tog-text">최근 대화<small>기본 출처</small></span><input type="checkbox" data-scan="chat" ${sc.chat ? 'checked' : ''}><i class="pz-tog-ui"></i></label>
                 <label class="pz-field pz-inline-field"><span>읽을 메시지 수</span><input class="text_pole" type="number" min="1" max="200" data-scan-n value="${Number(sc.chatCount) || 20}"></label>
                 <label class="pz-tog"><span class="pz-tog-text">유저 페르소나<small>현재 선택한 내 이름과 페르소나 설명을 모델에 보내요.</small></span><input type="checkbox" data-scan="persona" ${sc.persona ? 'checked' : ''}><i class="pz-tog-ui"></i></label>
@@ -298,6 +304,7 @@ export async function openBook(onChange = () => {}, initialTab = 'voices') {
                   <div class="pz-note">무엇을 모으고 어떤 모양으로 적을지 정해요. {{target_lang}} 자리에 감상 언어가 들어가요. 칸을 비우면 기본값을 써요.</div>
                   <textarea class="text_pole pz-scan-text" rows="12" data-scan-prompt>${esc(String(s.scanPrompt || '').trim() || SCAN_DEFAULT)}</textarea>
                   <button class="menu_button" data-scan-reset><i class="fa-solid fa-rotate-left"></i> 기본값으로</button>
+                  <div class="pz-sub">선택한 말투 분량 지침</div><pre class="pz-fixed-text">${esc(voiceDepthRule(depth))}</pre>
                   <div class="pz-sub">답 형식 (고정: 확장이 읽는 모양이라 바꿀 수 없어요)</div><pre class="pz-fixed-text">${esc(SCAN_FORMAT.replace('{{story_rule}}', '- (이야기 언어: 최근 대화에서 알아낸 언어로 이름과 용어를 적으라는 줄이 여기 들어가요)'))}</pre>
                 </details>
                 <button class="menu_button pz-wide pz-go" ${view.busy ? 'disabled' : ''}><i class="fa-solid ${view.busy ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}"></i> 이 설정으로 수집</button>`;
@@ -325,6 +332,7 @@ export async function openBook(onChange = () => {}, initialTab = 'voices') {
             const set = new Set(sc.worldBooks); if (t.checked) set.add(t.dataset.wbook); else { set.delete(t.dataset.wbook); delete sc.worldPicked[t.dataset.wbook]; }
             sc.worldBooks = [...set]; save(); await render(); return;
         }
+        if (t.name === 'pz_voice_depth') { sc.voiceDepth = t.value; save(); await render(); return; }
         if (t.name === 'pz_wmode') { sc.worldMode = t.value; save(); await render(); return; }
         if (t.dataset.entry) {
             const list = new Set(sc.worldPicked[t.dataset.book] || []);

@@ -80,3 +80,17 @@ import { buildPolishSystem, buildPolishUser } from '../lib/prompt.js';
     assert.equal(buildPolishUser([{ id: 1, source: '你来了', draft: '네가 왔다' }]), '[#1] SOURCE: 你来了\n[#1] DRAFT: 네가 왔다');
 }
 console.log('polish tests passed');
+
+{
+    const scan = depth => buildScanSystem('Korean', '', 'Chinese (Simplified)', depth);
+    assert.equal(scan(), scan('balanced'));
+    assert.equal(scan('unknown'), scan('balanced'));
+    assert.match(scan('concise'), /50–100 characters.*No sample dialogue/);
+    assert.match(scan('balanced'), /120–220 characters.*1–2 short lines/);
+    assert.match(scan('detailed'), /300–500 characters.*CHARACTER CORE.*DIALOGUE EXAMPLES.*3–4/);
+    assert.ok(scan('detailed').includes('line breaks as \\n.'));
+    assert.match(buildScanSystem('Korean', 'Custom', 'English', 'detailed'), /^Custom\s+For each "style".*300–500/);
+    const system = nuance => buildSystem({ settings: {}, targetLang: 'Korean', sourceLang: 'Chinese (Simplified)', nuance, text: '我们走吧。' });
+    assert.match(system('martial'), /spoken wuxia dialogue[\s\S]*bargaining over a price/);
+    assert.doesNotMatch(system('balanced'), /spoken wuxia dialogue/);
+}

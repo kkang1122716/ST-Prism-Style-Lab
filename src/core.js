@@ -71,7 +71,7 @@ export const DEFAULTS = Object.freeze({
     // book
     useBook: true,
     learnEdits: true,           // lines fixed in the editor are kept and sent as examples of preferred wording
-    scan: { chat: true, chatCount: 20, persona: false, card: false, world: false, worldBooks: [], worldMode: 'all', worldPicked: {} },
+    scan: { voiceDepth: 'balanced', chat: true, chatCount: 20, persona: false, card: false, world: false, worldBooks: [], worldMode: 'all', worldPicked: {} },
     books: {},
     // storage
     keepVersions: 3,
