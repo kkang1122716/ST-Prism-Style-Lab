@@ -103,3 +103,5 @@ assert.match(make(), /Translate from English into Korean[\s\S]*COMMON [\s\S]*EXT
 layered.promptModes['English>Korean'] = 'replace';
 assert.doesNotMatch(make(), /COMMON/);
 assert.match(make(), /EXTRA/);
+assert.match(taskRules('Korean', 'Chinese (Traditional)'), /没得商量.*양보 못 한다.*压下去大半/);
+assert.doesNotMatch(taskRules('Korean', 'English'), /没得商量/);

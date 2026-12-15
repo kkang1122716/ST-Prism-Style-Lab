@@ -108,3 +108,14 @@ resetAutoQueue();
 events.CHARACTER_MESSAGE_RENDERED(removed);
 await settle();
 assert.equal(calls, 9, 'clearing cancels pending arrivals');
+
+// A deletion only redraws mounted entries affected by that deletion.
+const { redrawRemoved } = await import('../src/chat.js');
+const drawn = [];
+ctx.updateMessageBlock = id => drawn.push(id);
+document.querySelectorAll = () => ctx.chat.map((_, id) => ({
+    isConnected: id !== 2, getAttribute: () => String(id), querySelector: () => null,
+}));
+for (const i of [0, 1, 2]) dropTranslation(ctx.chat[i]);
+await redrawRemoved(ctx.chat, new Set([ctx.chat[0], ctx.chat[2], ctx.chat[3]]));
+assert.deepEqual(drawn, [0]); // 1 unchanged, 2 detached, 3 has another translation

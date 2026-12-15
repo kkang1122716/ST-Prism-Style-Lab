@@ -82,10 +82,35 @@ export const DEFAULTS = Object.freeze({
     cacheMax: 3000,
 });
 
+// Account-scoped fallback for extension updates that lose the settings entry.
+// Do not duplicate credentials, connection URLs, or character books.
+const backupKey = MODULE + '.preferences.v1';
+const preferenceKeys = [...Object.keys(DEFAULTS), 'styleChoice'].filter(k => k !== 'books' && k !== 'proxy');
+function readPreferences(storage) {
+    try {
+        const data = JSON.parse(storage?.getItem?.(backupKey) || 'null');
+        if (data && typeof data === 'object' && !Array.isArray(data)) return data;
+    } catch { /* unavailable or old account storage */ }
+    return null;
+}
+
+function snapshot(storage, settings) {
+    if (!storage?.setItem) return;
+    try {
+        const prefs = {};
+        for (const k of preferenceKeys) prefs[k] = settings[k];
+        const raw = JSON.stringify(prefs);
+        if (storage.getItem(backupKey) !== raw) storage.setItem(backupKey, raw);
+    } catch { /* regular SillyTavern settings remain authoritative */ }
+}
+
+const scheduled = new WeakMap();
 // SillyTavern replaces the settings object when loading another profile.
 const initialized = new WeakSet();
 export function S() {
-    const all = ctx().extensionSettings;
+    const { extensionSettings: all, accountStorage } = ctx();
+    if (initialized.has(all[MODULE])) return all[MODULE];
+    const prefs = readPreferences(accountStorage);
     if (!all[MODULE]) {
         // Seed once. Keep credentials in the original extension only.
         const previous = all.prism_translator;
@@ -93,18 +118,22 @@ export function S() {
         if (copy.proxy) copy.proxy.key = '';
         copy.autoTranslate = copy.autoGreeting = copy.clearAltOnMerge = false;
         all[MODULE] = copy;
+        if (prefs) {
+            for (const key of preferenceKeys) if (Object.hasOwn(prefs, key)) copy[key] = prefs[key];
+        }
     }
     const s = all[MODULE];
-    if (initialized.has(s)) return s;
+    if (prefs?.styleChoice && !Object.hasOwn(s, 'styleChoice')) s.styleChoice = prefs.styleChoice;
     for (const [k, v] of Object.entries(DEFAULTS)) {
-        if (!Object.hasOwn(s, k)) s[k] = structuredClone(v);
-        else if (v && typeof v === 'object' && !Array.isArray(v) && k !== 'books' && k !== 'langPrompts') {
+        if (!Object.hasOwn(s, k)) s[k] = (preferenceKeys.includes(k) ? prefs?.[k] : null) ?? structuredClone(v);
+        if (v && typeof v === 'object' && !Array.isArray(v) && k !== 'books' && k !== 'langPrompts') {
             for (const [k2, v2] of Object.entries(v)) if (!Object.hasOwn(s[k], k2)) s[k][k2] = structuredClone(v2);
         }
     }
     if (Object.hasOwn(s, 'scanMessages')) { s.scan.chatCount = s.scanMessages; delete s.scanMessages; }
     s.styleChoice ??= legacy(s.nuance);
     initialized.add(s);
+    snapshot(accountStorage, s);
     return s;
 }
 
@@ -114,7 +143,15 @@ export function activeChoice() {
     return typeof id === 'string' && Object.hasOwn(library(S()), id) ? id : 'balanced';
 }
 export const currentStyle = () => resolveStyle(S(), activeChoice());
-export const save = () => ctx().saveSettingsDebounced();
+export function save() {
+    const c = ctx(), settings = S();
+    c.saveSettingsDebounced();
+    if (!c.accountStorage) return;
+    clearTimeout(scheduled.get(settings));
+    scheduled.set(settings, setTimeout(() => {
+        if (ctx().extensionSettings[MODULE] === settings) snapshot(c.accountStorage, settings);
+    }, 180));
+}
 
 /* ---------------- per-chat auto translation ---------------- */
 

@@ -10,7 +10,7 @@ import { callModel, listProfiles } from '../lib/api.js';
 import { cacheCount, cacheClear } from '../lib/cache.js';
 import { textIsLight } from '../lib/color.js';
 import { ctx, S, cancelAll, save, esc, hooks, bookOwner, getBook, buildMessages, forEachExtra, storageStats, isOurs, chatAuto, setChatAuto, inChat, autoOn } from './core.js';
-import { resetAutoQueue, refreshButtons, decorateAll, rerender, translateChat } from './chat.js';
+import { redrawRemoved, resetAutoQueue, refreshButtons, decorateAll, rerender, translateChat } from './chat.js';
 import { openBook, exportBook, importBook } from './book.js';
 
 const langLabel = (l) => (l === 'Auto' ? '자동 감지' : LANG_LABEL[l] || l);
@@ -441,14 +441,17 @@ function syncChatAuto() {
 export function refreshPanel() {
     renderStyles(derived);
     syncChatAuto();
+    refreshBookCount();
+    derived();
+    if (paneShown('store')) refreshStore();
+}
+
+function refreshBookCount() {
     const owner = bookOwner();
     const b = getBook();
     $('#pz_owner').html(owner
         ? `<b>${esc(owner.name)}</b> <small>말투 ${b?.voices.length || 0} · 용어 ${b?.glossary.length || 0} · 예시 ${b?.examples.length || 0} — 이 캐릭터의 모든 채팅에서 함께 써요</small>`
         : '<small>캐릭터 채팅을 열면 관리할 수 있어요.</small>');
-    derived();
-    // The storage numbers read the line cache from the browser's database: only when shown.
-    if (paneShown('store')) refreshStore();
 }
 
 export function mountSettings() {
@@ -470,7 +473,7 @@ export function mountSettings() {
     showTab('tr', false);
     syncForm();
     promptToCurrent();
-    hooks.onBookChanged = refreshPanel;
+    hooks.onBookChanged = refreshBookCount;
     hooks.onSettingsChanged = () => { syncForm(); promptToCurrent(); };
     fillProfiles();
     refreshPanel();
@@ -564,11 +567,11 @@ export function mountSettings() {
         if (!await ctx().Popup.show.confirm('이 채팅의 Prism 번역을 지울까요?', '원문은 그대로예요. 다른 확장이 만든 번역은 건드리지 않아요.')) return;
         if (ctx().chat !== chat || chat[0] !== first) return;
         resetAutoQueue();
+        const changed = new Set(chat.filter(m => m.extra?.prism && m.extra.display_text));
         cancelAll('removed');
         forEachExtra(x => { if (x.prism) { delete x.display_text; delete x.prism; } });
-        await ctx().saveChat();
+        await Promise.all([ctx().saveChat(), redrawRemoved(chat, changed)]);
         if (ctx().chat !== chat || chat[0] !== first) return;
-        ctx().chat.forEach((_, i) => { if ($(`#chat .mes[mesid="${i}"]`).length) rerender(i); });
         refreshStore();
         await offerTranslation('채팅 번역을 지웠어요');
     });

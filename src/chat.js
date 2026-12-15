@@ -19,6 +19,7 @@ import {
 
 const mesEl = (id) => $(`#chat .mes[mesid="${id}"]`);
 
+const decorations = new WeakMap();
 export function decorate(id, node = null) {
     const m = ctx().chat[id];
     const el = node ? $(node) : mesEl(id);
@@ -34,8 +35,14 @@ export function decorate(id, node = null) {
     if (!el[0].querySelector('.pz-btn')) placeButtons(el);
     if (!ours || el.hasClass('pz-orig-view')) return;
     const box = el[0].querySelector('.mes_text');
-    showDialogueSources(box, m, S().pairDialogue);
-    if (S().notePlace !== 'line') gatherFootnotes(box);
+    if (!box || !box.firstChild) return;
+    const { pairDialogue, notePlace } = S();
+    const last = decorations.get(box);
+    if (last?.first === box.firstChild && last.message === p && last.pairDialogue === pairDialogue
+        && last.notePlace === notePlace && last.display === m.extra.display_text) return;
+    showDialogueSources(box, m, pairDialogue);
+    if (notePlace !== 'line') gatherFootnotes(box);
+    decorations.set(box, { first: box.firstChild, message: p, pairDialogue, notePlace, display: m.extra.display_text });
     markLength(m, p?.s, box, 'pz-short', '원문보다 많이 짧아요. 빠진 내용이 있는지 비교해 보세요.');
     markLength(m, p?.long, box, 'pz-expanded', '번역이 유난히 길어요. 원문에 없는 묘사가 생겼는지 비교해 보세요.');
 }
@@ -78,14 +85,32 @@ export function decorateAll() {
     };
     step(0, 10);
 }
-export function rerender(id) {
+// Redraw only affected, mounted messages, newest first. Yield between frames
+// and abandon stale work if a room changes or a new translation arrives.
+export async function redrawRemoved(chat, changed) {
+    const blocks = [...document.querySelectorAll('#chat .mes[mesid]')].reverse();
+    let deadline = performance.now() + 7;
+    for (const node of blocks) {
+        const id = Number(node.getAttribute('mesid'));
+        const m = chat[id];
+        if (!m || !changed.has(m) || !node.isConnected || m.extra?.display_text || node.querySelector('.edit_textarea')) continue;
+        if (ctx().chat !== chat) return;
+        rerender(id);
+        if (performance.now() >= deadline) {
+            await new Promise(resolve => document.hidden ? setTimeout(resolve, 0) : requestAnimationFrame(resolve));
+            deadline = performance.now() + 7;
+        }
+    }
+}
+
+export function rerender(id, notify = false) {
     const c = ctx();
     const m = c.chat[id];
     if (!m) return;
     clearOriginal(mesEl(id)[0]);
     c.updateMessageBlock(id, m);
     decorate(id);
-    announceRendered(id, m);
+    announceRendered(id, m, notify);
 }
 
 /**
@@ -94,12 +119,15 @@ export function rerender(id) {
  * it the panel stays as raw code after a translation. Prism's own handler leaves a translated
  * message alone, so this does not start another translation.
  */
-function announceRendered(id, m) {
+function announceRendered(id, m, notify = false) {
     const { eventSource, event_types: E } = ctx();
     const type = m.is_user ? E?.USER_MESSAGE_RENDERED : E?.CHARACTER_MESSAGE_RENDERED;
     if (!eventSource?.emit || !type) return;
     const node = mesEl(id)[0];
-    const original = node?.classList.contains('pz-orig-view');
+    // Only card code needs a second render event. Broadcasting plain edits
+    // causes other extensions to format the same message all over again.
+    if (!notify && !node?.querySelector('.mes_text pre code, .mes_text iframe')) return;
+    const original = node.classList.contains('pz-orig-view');
     setTimeout(() => {
         if (!node?.isConnected || ctx().chat[id] !== m || node.classList.contains('pz-orig-view') !== original) return;
         try { void eventSource.emit(type, id); } catch { /* another extension failed */ }
@@ -119,7 +147,7 @@ function setProgress(id, done, total) {
 hooks.onBusy = (id) => decorate(id);
 hooks.onProgress = setProgress;
 hooks.onDraft = (id) => rerender(id);
-hooks.onDone = (id) => rerender(id);
+hooks.onDone = (id) => rerender(id, true);
 hooks.onIdle = (id) => { mesEl(id).find('.pz-progress').remove(); decorate(id); };
 
 /* ------------------------------------------------------------------ */
@@ -183,7 +211,42 @@ function hideOriginal(node) {
     if (node?.classList.contains('pz-orig-view')) rerender(Number(node.getAttribute('mesid')));
 }
 
+// Some render listeners redraw from display_text after Prism shows the source.
+// Keep the original view local to this node. Never swap the stored translation.
+const originalViews = new WeakMap();
+function watchOriginal(node, text, m, id, html) {
+    const source = m.mes;
+    let lastRestore = -Infinity;
+    const observer = new MutationObserver(() => {
+        if (ctx().chat[id] !== m || m.mes !== source || !node.classList.contains('pz-orig-view') || text.querySelector('.edit_textarea')) {
+            clearOriginal(node);
+            return;
+        }
+        const preview = text.textContent;
+        if (preview === original) return;
+        // Match a translated passage before restoring, so card and media
+        // extensions are free to replace code blocks with their own UI.
+        const key = norm(preview).replace(/\s+/g, '');
+        const raw = norm(original).replace(/\s+/g, '');
+        const lines = String(m.extra?.display_text || '').split('\n');
+        if (!lines.some(line => {
+            const t = dialogueKey(plain(withoutNotes(line)));
+            return t && !raw.includes(t) && key.includes(t);
+        })) return;
+        if (performance.now() - lastRestore < 100) return;
+        lastRestore = performance.now();
+        observer.disconnect();
+        text.innerHTML = html;
+        observer.observe(text, { childList: true });
+    });
+    const original = text.textContent;
+    originalViews.set(node, observer);
+    observer.observe(text, { childList: true });
+}
+
 function clearOriginal(node) {
+    originalViews.get(node)?.disconnect();
+    originalViews.delete(node);
     if (!node?.classList.contains('pz-orig-view')) return;
     node.querySelector('.mes_text')?.classList.remove('pz-source-view');
     node.querySelector('.pz-finish-source')?.remove();
@@ -202,7 +265,8 @@ function toggleOriginal(id) {
     }
     const source = id === 0 ? (c.substituteParams?.(m.mes, undefined, m.name) ?? m.mes) : m.mes;
     // Pre-expand greeting macros to avoid messageFormatting mutating chat[0].
-    text.innerHTML = c.messageFormatting(source, m.name, m.is_system, m.is_user, id);
+    const html = c.messageFormatting(source, m.name, m.is_system, m.is_user, id);
+    text.innerHTML = html;
     text.classList.add('pz-source-view');
     if (prismOf(m)?.p) {
         const finish = document.createElement('button');
@@ -218,6 +282,7 @@ function toggleOriginal(id) {
         text.after(finish);
     }
     node.classList.add('pz-orig-view');
+    watchOriginal(node, text, m, id, html);
     node.querySelector('.pz-btn-tr')?.setAttribute('aria-pressed', 'true');
     announceRendered(id, m);
 }
@@ -227,7 +292,7 @@ function toggleOriginal(id) {
 /* ------------------------------------------------------------------ */
 
 const BLOCK = /^(P|LI|H[1-6]|BLOCKQUOTE|TD|TH|DT|DD)$/;
-const OURS = 'pz-orig pz-acts pz-dialogue-source';
+const OURS = 'pz-orig pz-acts pz-dialogue-source pz-paren';
 const isOurNode = (n) => n.classList && OURS.split(' ').some(c => n.classList.contains(c));
 const childIndex = (el) => [...el.parentElement.children].filter(x => !isOurNode(x)).indexOf(el);
 const swapped = new WeakMap(); // block -> translated innerHTML (replace mode)
@@ -299,7 +364,7 @@ function blockTextRaw(block) {
         for (let c = n.firstChild; c; c = c.nextSibling) {
             if (c.nodeType === 3) { out += c.data; continue; }
             if (c.nodeType !== 1) continue;
-            if (c.matches('.pz-dialogue-source, button, [role="button"], [aria-hidden="true"], .fa-solid, .fa, .mes_button')) continue;
+            if (c.matches('.pz-paren, .pz-dialogue-source, button, [role="button"], [aria-hidden="true"], .fa-solid, .fa, .mes_button')) continue;
             if (c.tagName === 'BR') { out += ' '; continue; }
             if (c.classList.contains('pz-orig') || c.classList.contains('pz-acts') || c.classList.contains('pz-footnotes')) continue;
             if (c.tagName === 'SUP' || c.tagName === 'SMALL') {
@@ -383,7 +448,9 @@ function visibleDialogue(block) {
     function flush() {
         for (const match of quotes(text)) {
             const pos = nodes.findLast(n => n.start <= match.index);
-            hits.push({ node: pos.node, offset: match.index - pos.start, key: dialogueKey(match[0]) });
+            const stop = match.index + match[0].length - 1;
+            const end = nodes.findLast(n => n.start <= stop);
+            hits.push({ end: end.node, stop: stop - end.start, node: pos.node, offset: match.index - pos.start, key: dialogueKey(match[0]) });
         }
         text = '';
         nodes = [];
@@ -408,14 +475,68 @@ function visibleDialogue(block) {
     return hits;
 }
 
+// Replace only the visible delimiters. Keep markup, playback buttons and
+// the saved translation intact, including when a paragraph is swapped back.
+function bracket(hit, anchor) {
+    const marker = (value, original = '') => {
+        const el = document.createElement('span');
+        el.className = 'pz-paren';
+        el.dataset.original = original;
+        el.textContent = value;
+        return el;
+    };
+    function replace(node, offset, value) {
+        const tail = node.splitText(offset);
+        tail.splitText(1);
+        const el = marker(value, tail.data);
+        tail.replaceWith(el);
+        return el;
+    }
+    if (hit.end) {
+        const last = hit.end === hit.node ? anchor : hit.end;
+        replace(last, hit.stop - (hit.end === hit.node ? hit.offset : 0), ')');
+        return replace(anchor, 0, '(');
+    }
+    if (anchor.matches?.('q')) {
+        anchor.classList.add('pz-paired-q');
+        const walker = document.createTreeWalker(anchor, NodeFilter.SHOW_TEXT);
+        let first, last;
+        while (walker.nextNode()) {
+            const n = walker.currentNode;
+            if (!n.data.trim() || n.parentElement.closest('button, [role="button"], sup, small, [aria-hidden="true"]')) continue;
+            first ??= n;
+            last = n;
+        }
+        if (first && /^["“「『«]/.test(first.data.trimStart()) && /["”」』»]$/.test(last.data.trimEnd())) {
+            replace(last, last.data.trimEnd().length - 1, ')');
+            replace(first, first.data.search(/\S/), '(');
+        } else {
+            anchor.prepend(marker('('));
+            anchor.append(marker(')'));
+        }
+    } else {
+        anchor.before(marker('('));
+        hit.block.append(marker(')'));
+        return anchor.previousSibling;
+    }
+    return anchor;
+}
+
 // Match the translated speech itself, independent of surrounding labels and
 // narration. Repeated translations must have the same number of visible copies.
 export function showDialogueSources(box, m, enabled) {
     if (!box) return;
     if (!enabled) {
+        if (!box.querySelector('.pz-dialogue-source, .pz-paren')) return;
         box.querySelectorAll('.pz-dialogue-source').forEach(el => el.remove());
+        box.querySelectorAll('.pz-paren').forEach(el => el.replaceWith(el.dataset.original));
+        box.querySelectorAll('.pz-paired-q').forEach(el => {
+            el.classList.remove('pz-paired-q');
+            if (!el.className) el.removeAttribute('class');
+        });
         return;
     }
+    if (box.querySelector('.pz-dialogue-source')) return;
     const seg = segmentize(m.mes), now = currentBodies(m, seg);
     const groups = new Map();
     for (const [k, slot] of seg.slots.entries()) {
@@ -440,7 +561,7 @@ export function showDialogueSources(box, m, enabled) {
             const ids = slotsOfBlock(m, block, seg, now);
             if (ids.length !== 1 || !dialoguePairs(seg.slots[ids[0]], now[ids[0]]).length) continue;
             const node = [...block.childNodes].find(n => !n.classList?.contains('pz-dialogue-source'));
-            if (node) hits.push({ node, offset: 0, key });
+            if (node) hits.push({ block, node, offset: 0, key });
         }
         for (const hit of hits) {
             const group = groups.get(hit.key);
@@ -459,7 +580,7 @@ export function showDialogueSources(box, m, enabled) {
         label.className = 'pz-dialogue-source';
         if (/[|｜]\s*$/.test(anchor.previousSibling?.textContent || '')) label.classList.add('pz-after-speaker');
         label.textContent = source;
-        anchor.before(label);
+        bracket(hit, anchor).before(label);
     }
 }
 
@@ -611,8 +732,9 @@ const marked = (base, text) => diffWords(pretty(base), pretty(text)).map(w => (w
 
 // The chat file is authoritative. Optional line-cache writes must never hold
 // up the visible update, the chat save, or the confirmation.
-function cacheEdits(from, to, style, seg, bodies, speaker) {
-    void rememberBodies(from, to, style, seg.slots.map(x => x.body), bodies, { speaker })
+function cacheEdits(from, to, style, seg, bodies, speaker, before) {
+    const indices = seg.slots.map((_, k) => k).filter(k => !before || before[k] !== bodies[k]);
+    void rememberBodies(from, to, style, indices.map(k => seg.slots[k].body), indices.map(k => bodies[k]), { speaker })
         .catch(() => console.warn('[Prism] 문단 캐시를 갱신하지 못했어요.'));
 }
 
@@ -965,7 +1087,7 @@ export async function openEditor(id, focus = null) {
     learnEdits(seg, before, after, from, s.viewLang);
     rerender(id);
     const saved = c.saveChat();
-    if (s.cacheOn) cacheEdits(from, s.viewLang, prismOf(msg).style || prismOf(msg).n, seg, after, msg.name);
+    if (s.cacheOn) cacheEdits(from, s.viewLang, prismOf(msg).style || prismOf(msg).n, seg, after, msg.name, before);
     await saved;
     toastr.success(`${changed}개 문단을 고쳤어요.`, 'Prism');
 }
@@ -1155,19 +1277,21 @@ function onUpdated(id) {
     if (!m) return;
     const job = jobs.get(id);
     if (job && job.source !== m.mes) {               // edited while its translation was running
-        if (isStale(m)) { dropTranslation(m); rerender(id); }
+        if (isStale(m)) { dropTranslation(m); decorate(id); }
         if (editRetranslate(m)) translateMessage(id, { quiet: true });
         else cancelMessage(id);
         return;
     }
     if (isOurs(m)) {
-        if (!mesEl(id).hasClass('pz-orig-view')) rerender(id);
+        const node = mesEl(id)[0];
+        const box = node?.querySelector('.mes_text');
+        if (box && !node.classList.contains('pz-orig-view') && decorations.get(box)?.first !== box.firstChild) rerender(id);
         return;
     }
-    hideOriginal(mesEl(id)[0]);
+    clearOriginal(mesEl(id)[0]);
     if (!isStale(m)) { decorate(id); return; }      // untranslated, or another extension's
     dropTranslation(m);
-    rerender(id);
+    decorate(id); // MESSAGE_UPDATED follows the host rendering the edited source.
     if (editRetranslate(m)) translateMessage(id, { quiet: true });
 }
 

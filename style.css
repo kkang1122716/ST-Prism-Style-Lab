@@ -174,7 +174,7 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
 .pz-edit-area { width: 100%; margin: 0; }
 .pz-empty { padding: 14px; text-align: center; color: var(--pz-muted); font-size: .88em; }
 
-.pz-ed { min-height: 2.6em; padding: 8px 10px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; outline: none; margin: 0; }
+.pz-ed { resize: vertical; overflow: auto; min-height: 2.6em; padding: 8px 10px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; outline: none; margin: 0; }
 .pz-ed:focus { box-shadow: 0 0 0 2px color-mix(in srgb, var(--pz-accent) 60%, transparent); }
 .pz-tok { display: inline-block; margin: 0 1px; padding: 0 5px; border-radius: 5px; font-family: var(--monoFontFamily, monospace); font-size: .78em; background: color-mix(in srgb, var(--pz-text) 16%, transparent); color: var(--pz-muted); user-select: all; }
 
@@ -605,7 +605,13 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
 .pz-book .pz-backstory small { color: var(--pz-muted); overflow: hidden; text-overflow: ellipsis; font-size: var(--pz-caption); }
 .pz-book .pz-term-tools { flex-wrap: wrap; }
 .pz-book .pz-term-tools .pz-filter { flex-basis: 130px; }
-.pz-book .pz-vcard textarea { field-sizing: content; min-height: 5em; max-height: 14em; line-height: 1.5; }
+.pz-book .pz-vcard textarea { min-height: 5em; line-height: 1.5; }
+:is(#pz_settings, .pz-pop) textarea.text_pole {
+    field-sizing: fixed; resize: vertical !important; max-height: none !important;
+    overflow: auto; flex-shrink: 0;
+}
+#chat .mes_text q.pz-paired-q { quotes: none !important; }
+#chat .mes_text q.pz-paired-q::before, #chat .mes_text q.pz-paired-q::after { content: none !important; }
 .pz-book .pz-book-help { color: var(--pz-muted); font-size: var(--pz-caption); }
 .pz-book .pz-book-help summary { cursor: pointer; color: var(--pz-accent); }
 @media(max-width: 600px) {
