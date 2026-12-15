@@ -291,7 +291,9 @@ function leafBlocks(box) {
  * The text a reader sees in a block, without Prism's own parts and without note markers
  * and notes (withoutNotes drops them from the stored text too), in either note layout.
  */
-function blockText(block) {
+function blockText(block) { return norm(blockTextRaw(block)); }
+
+function blockTextRaw(block) {
     let out = '';
     const walk = (n) => {
         for (let c = n.firstChild; c; c = c.nextSibling) {
@@ -308,7 +310,7 @@ function blockText(block) {
         }
     };
     walk(block);
-    return norm(out);
+    return out;
 }
 
 /** What a slot looks like on screen: its translation (a) and its source (b), first 60 letters. */
@@ -363,11 +365,51 @@ export function dialoguePairs(slot, translated) {
     if (slot.status || !translated || slot.body === translated) return [];
     const source = quotes(plain(slot.body));
     const target = quotes(plain(withoutNotes(translated)));
+    // A translator can drop both delimiters on a standalone line.
+    if (source.length === 1 && !target.length && plain(slot.body) === source[0][0]) {
+        return [{ source: source[0][0], target: plain(withoutNotes(translated)) }];
+    }
     if (source.length !== target.length) return [];
     return source.map((m, i) => ({ source: m[0], target: target[i][0] }));
 }
 
-// Only change the visible DOM. Saved translations, context and edits stay monolingual.
+const dialogueKey = text => norm(text).replace(/\s+/g, '');
+
+// ST themes may paint quotation marks with CSS. Read q elements as units,
+// then look for literal quotes in the remaining text, ignoring player controls.
+function visibleDialogue(block) {
+    const hits = [];
+    let text = '', nodes = [];
+    function flush() {
+        for (const match of quotes(text)) {
+            const pos = nodes.findLast(n => n.start <= match.index);
+            hits.push({ node: pos.node, offset: match.index - pos.start, key: dialogueKey(match[0]) });
+        }
+        text = '';
+        nodes = [];
+    }
+    function walk(parent) {
+        for (const node of parent.childNodes) {
+            if (node.nodeType === 3) {
+                nodes.push({ node, start: text.length });
+                text += node.data;
+            } else if (node.nodeType === 1) {
+                if (node.matches('button, [role="button"], .pz-orig, .pz-acts, .pz-footnotes, .pz-dialogue-source, sup, small, [aria-hidden="true"], script, style, pre, code, textarea')) continue;
+                if (node.matches('q') && quotes(blockTextRaw(node)).length <= 1) {
+                    flush();
+                    hits.push({ node, offset: 0, key: dialogueKey(blockText(node)) });
+                } else if (node.tagName === 'BR') flush();
+                else walk(node);
+            }
+        }
+    }
+    walk(block);
+    flush();
+    return hits;
+}
+
+// Match the translated speech itself, independent of surrounding labels and
+// narration. Repeated translations must have the same number of visible copies.
 export function showDialogueSources(box, m, enabled) {
     if (!box) return;
     if (!enabled) {
@@ -375,34 +417,49 @@ export function showDialogueSources(box, m, enabled) {
         return;
     }
     const seg = segmentize(m.mes), now = currentBodies(m, seg);
+    const groups = new Map();
+    for (const [k, slot] of seg.slots.entries()) {
+        for (const pair of dialoguePairs(slot, now[k])) {
+            const key = dialogueKey(pair.target);
+            if (!key) continue;
+            if (!groups.has(key)) groups.set(key, { pairs: [], hits: [] });
+            groups.get(key).pairs.push(pair);
+        }
+    }
+    if (!groups.size) return;
     const blocks = leafBlocks(box);
+    const ordered = [];
     for (const block of blocks.length ? blocks : [box]) {
-        if (swapped.has(block) || block.querySelector('.pz-dialogue-source, pre, code, textarea')) continue;
-        const pairs = slotsOfBlock(m, block, seg, now).flatMap(k => dialoguePairs(seg.slots[k], now[k]));
-        if (!pairs.length) continue;
-        const nodes = [];
-        const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
-        let text = '';
-        while (walker.nextNode()) {
-            const node = walker.currentNode;
-            if (node.parentElement.closest('button, .pz-orig, .pz-acts, .pz-footnotes, sup, small, [aria-hidden="true"]')) continue;
-            nodes.push({ node, start: text.length });
-            text += node.data;
+        if (swapped.has(block) || block.closest('.pz-orig, pre, code, textarea')) continue;
+        const hits = visibleDialogue(block);
+        if (!hits.length) {
+            // No q element or delimiters. Require an exact standalone slot,
+            // so a short phrase in narration cannot acquire a dialogue label.
+            const key = dialogueKey(blockText(block));
+            if (!groups.has(key)) continue;
+            const ids = slotsOfBlock(m, block, seg, now);
+            if (ids.length !== 1 || !dialoguePairs(seg.slots[ids[0]], now[ids[0]]).length) continue;
+            const node = [...block.childNodes].find(n => !n.classList?.contains('pz-dialogue-source'));
+            if (node) hits.push({ node, offset: 0, key });
         }
-        const hits = quotes(text);
-        if (hits.length !== pairs.length || hits.some((h, i) => norm(h[0]) !== norm(pairs[i].target))) continue;
-        // Insert backwards so offsets in a shared text node remain valid.
-        for (let i = hits.length - 1; i >= 0; i--) {
-            if (pairs[i].source === pairs[i].target) continue;
-            const { node, start } = nodes.findLast(n => n.start <= hits[i].index);
-            const label = document.createElement('span');
-            label.className = 'pz-dialogue-source';
-            if (/[|｜]\s*$/.test(text.slice(0, hits[i].index))) label.classList.add('pz-after-speaker');
-            label.textContent = pairs[i].source;
-            const offset = hits[i].index - start;
-            const anchor = offset ? node.splitText(offset) : node;
-            anchor.before(label);
+        for (const hit of hits) {
+            const group = groups.get(hit.key);
+            if (!group) continue;
+            const index = group.hits.push(hit) - 1;
+            ordered.push({ hit, group, index });
         }
+    }
+    for (const { hit, group, index } of ordered.reverse()) {
+        if (group.hits.length !== group.pairs.length) continue;
+        const { source, target } = group.pairs[index];
+        if (source === target) continue;
+        const anchor = hit.offset ? hit.node.splitText(hit.offset) : hit.node;
+        if (anchor.previousSibling?.classList?.contains('pz-dialogue-source')) continue;
+        const label = document.createElement('span');
+        label.className = 'pz-dialogue-source';
+        if (/[|｜]\s*$/.test(anchor.previousSibling?.textContent || '')) label.classList.add('pz-after-speaker');
+        label.textContent = source;
+        anchor.before(label);
     }
 }
 
