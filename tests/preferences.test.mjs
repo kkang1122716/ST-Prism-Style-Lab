@@ -11,6 +11,7 @@ Object.assign(prefs, { pairDialogue: true, styleChoice: 'martial', storyLang: 'A
 prefs.scan.voiceDepth = 'detailed';
 prefs.langPrompts.Korean = 'Reader preference';
 prefs.proxy.key = 'private-secret';
+prefs.scanProxy.key = 'private-secret-scan';
 prefs.books.private = 'private-book';
 save();
 await new Promise(resolve => setTimeout(resolve, 220));

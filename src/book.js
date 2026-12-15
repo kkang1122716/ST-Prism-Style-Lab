@@ -5,9 +5,10 @@ import { popupSurface } from './surface.js';
 
 import { VOICE_DEPTHS, voiceDepthRule, buildScanSystem, SCAN_DEFAULT, SCAN_FORMAT, voiceNames } from '../lib/prompt.js';
 import { compactGlossary, mergeTerms, scanTerms } from '../lib/glossary.js';
-import { parseJsonObject, packScan } from '../lib/segment.js';
+import { scanRoute, parseScan } from '../lib/scan.js';
+import { packScan } from '../lib/segment.js';
 import { detectLanguage, proseOnly } from '../lib/lang.js';
-import { callModel } from '../lib/api.js';
+import { callModel, listProfiles } from '../lib/api.js';
 import { ctx, S, save, esc, bookOwner, getBook } from './core.js';
 
 function knownBooks() {
@@ -167,20 +168,21 @@ export async function runScan(progress = () => {}) {
         toastr.warning('채팅이나 수집 대상이 바뀌어 남은 수집을 중단했어요.', 'Prism');
         return true;
     };
+    const route = scanRoute(s);
     const depth = s.scan.voiceDepth;
     const { chunks, storyLang } = await scanInputs();
     if (stale()) return false;
     if (!chunks.length) { toastr.info('고른 출처에 읽을 내용이 없어요.', 'Prism'); return false; }
     const system = buildScanSystem(target, s.scanPrompt, storyLang, depth);
     let added = 0, saved = 0, skipped = 0;
-    const failures = [];
+    const failures = [], partial = [];
     for (const [i, text] of chunks.entries()) {
         if (stale()) return false;
         progress(`${i + 1}/${chunks.length} · ${text.length.toLocaleString('ko-KR')}자 수집 중 · ${saved}회 저장`);
         try {
-            const reply = await callModel(s, [{ role: 'system', content: system }, { role: 'user', content: text }], { maxTokens: Math.max(8000, Number(s.maxTokens) || 0) });
+            const reply = await callModel(route, [{ role: 'system', content: system }, { role: 'user', content: text }], { maxTokens: Math.max(8000, Number(s.maxTokens) || 0) });
             if (stale()) return false;
-            const data = parseJsonObject(reply);
+            const data = parseScan(reply);
             const result = scanTerms(data.glossary);
             skipped += result.skipped;
             const book = getBook(true);
@@ -189,6 +191,7 @@ export async function runScan(progress = () => {}) {
             added += mergeBook(book, { ...data, glossary }, false).added;
             save();
             saved++;
+            if (data.partial) partial.push(i + 1);
         } catch (e) {
             if (e.name === 'AbortError') {
                 toastr.info(`수집을 중단했어요. 완료한 ${saved}회 결과는 저장했어요.`, 'Prism');
@@ -203,8 +206,31 @@ export async function runScan(progress = () => {}) {
         toastr.warning(message, '일부 수집 실패');
     }
     if (skipped) toastr.warning(`원문 표기가 섞였거나 비어 있는 용어 ${skipped}줄은 저장하지 않았어요.`, 'Prism');
-    if (!failures.length) toastr.success(`새 항목 ${added}개를 모았어요.`, 'Prism');
+    if (partial.length) toastr.warning(`${partial.join(', ')}회차의 JSON 응답이 끊겨 완성된 항목만 저장했어요. 한 번에 보낼 자료 분량을 줄여 보세요.`, '일부 수집');
+    if (!failures.length && !partial.length) toastr.success(`새 항목 ${added}개를 모았어요.`, 'Prism');
     return true;
+}
+
+function scanModelFields(s) {
+    const { modelMode, profileId } = s.scan;
+    const options = (items, selected) => items.map(([value, label]) =>
+        `<option value="${esc(value)}" ${value === selected ? 'selected' : ''}>${esc(label)}</option>`).join('');
+    let fields = '';
+    if (modelMode === 'profile') {
+        const profiles = listProfiles().map(p => [String(p.id), p.name + (p.model ? ' · ' + p.model : '')]);
+        fields = `<label class="pz-field"><span>수집용 연결 프로필</span>
+            <select class="text_pole" name="pz_scan_profile"><option value="">프로필 선택</option>${options(profiles, profileId)}</select></label>`;
+    } else if (modelMode === 'proxy') {
+        const proxy = s.scanProxy;
+        fields = `<label class="pz-field"><span>API 형식</span>
+            <select class="text_pole" data-scan-proxy="provider">${options([['openai','OpenAI 호환'],['claude','Claude'],['makersuite','Gemini (AI Studio)']], proxy.provider)}</select></label>
+            <label class="pz-field"><span>주소</span><input class="text_pole" data-scan-proxy="url" placeholder="https://example.com/v1" value="${esc(proxy.url)}"></label>
+            <label class="pz-field"><span>키 / 비밀번호</span><input class="text_pole" type="password" data-scan-proxy="key" autocomplete="off"></label>
+            <label class="pz-field"><span>모델명</span><input class="text_pole" data-scan-proxy="model" value="${esc(proxy.model)}"></label>
+            <label class="pz-field"><span>온도</span><input class="text_pole" type="number" min="0" max="2" step="0.1" data-scan-proxy="temperature" value="${esc(proxy.temperature)}"></label>`;
+    }
+    return `<label class="pz-field"><span>수집 모델</span>
+        <select class="text_pole" name="pz_scan_model">${options([['same','번역 모델과 같게'],['profile','프로필에서 고르기'],['proxy','직접 입력']], modelMode)}</select></label>${fields}`;
 }
 
 export async function openBook(onChange = () => {}, initialTab = 'voices') {
@@ -302,6 +328,7 @@ export async function openBook(onChange = () => {}, initialTab = 'voices') {
                 }
             }
             body = `
+                ${scanModelFields(s)}
                 <div class="pz-sub">말투 수집 분량</div>
                 <div class="pz-seg">${Object.entries(VOICE_DEPTHS).map(([key, item]) => `<label><input type="radio" name="pz_voice_depth" value="${key}" ${depth === key ? 'checked' : ''}><span>${item.label}</span></label>`).join('')}</div>
                 <div class="pz-note">인물당 약 ${mode.size}자 · ${mode.examples}. 자료가 부족하면 더 짧아져요.${depth === 'detailed' ? ' 평소 말투와 상대·상황별 어미, 자칭, 호칭 변화를 정리해요. 번역할 때 입력 토큰이 늘 수 있어요.' : ''}</div>
@@ -339,6 +366,8 @@ export async function openBook(onChange = () => {}, initialTab = 'voices') {
               <label><input type="radio" name="pz_btab" value="scan" ${view.tab === 'scan' ? 'checked' : ''}><span><i class="fa-solid fa-wand-magic-sparkles"></i> 수집</span></label>
             </div>
             <div class="pz-book-body">${body}</div>`;
+        const key = root.querySelector('[data-scan-proxy="key"]');
+        if (key) key.value = s.scanProxy.key;
     };
 
     root.addEventListener('change', async (ev) => {
@@ -349,6 +378,8 @@ export async function openBook(onChange = () => {}, initialTab = 'voices') {
             const set = new Set(sc.worldBooks); if (t.checked) set.add(t.dataset.wbook); else { set.delete(t.dataset.wbook); delete sc.worldPicked[t.dataset.wbook]; }
             sc.worldBooks = [...set]; save(); await render(); return;
         }
+        if (t.name === 'pz_scan_model') { sc.modelMode = t.value; save(); await render(); return; }
+        if (t.name === 'pz_scan_profile') { sc.profileId = t.value; save(); return; }
         if (t.name === 'pz_scan_size') { sc.chunkSize = Number(t.value); save(); return; }
         if (t.name === 'pz_voice_depth') { sc.voiceDepth = t.value; save(); await render(); return; }
         if (t.name === 'pz_wmode') { sc.worldMode = t.value; save(); await render(); return; }
@@ -362,6 +393,12 @@ export async function openBook(onChange = () => {}, initialTab = 'voices') {
     root.addEventListener('toggle', (ev) => { if (ev.target.matches?.('.pz-backstory')) view.background = ev.target.open; if (ev.target.matches?.('.pz-scan-prompt')) view.scanOpen = ev.target.open; }, true);
     root.addEventListener('input', (ev) => {
         const t = ev.target;
+        const field = t.dataset.scanProxy;
+        if (field && Object.hasOwn(s.scanProxy, field)) {
+            s.scanProxy[field] = field === 'temperature' ? Number(t.value) : t.value;
+            save();
+            return;
+        }
         const b = getBook(true);
         if (t.matches('.pz-filter')) {
             view.filter = t.value;

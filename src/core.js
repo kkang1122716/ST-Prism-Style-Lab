@@ -71,7 +71,8 @@ export const DEFAULTS = Object.freeze({
     // book
     useBook: true,
     learnEdits: true,           // lines fixed in the editor are kept and sent as examples of preferred wording
-    scan: { chunkSize: 8000, voiceDepth: 'balanced', chat: true, chatCount: 20, persona: false, card: false, world: false, worldBooks: [], worldMode: 'all', worldPicked: {} },
+    scanProxy: { provider: 'openai', url: '', key: '', model: '', temperature: 0.4 },
+    scan: { modelMode: 'same', profileId: '', chunkSize: 8000, voiceDepth: 'balanced', chat: true, chatCount: 20, persona: false, card: false, world: false, worldBooks: [], worldMode: 'all', worldPicked: {} },
     books: {},
     // storage
     keepVersions: 3,
@@ -85,7 +86,7 @@ export const DEFAULTS = Object.freeze({
 // Account-scoped fallback for extension updates that lose the settings entry.
 // Do not duplicate credentials, connection URLs, or character books.
 const backupKey = MODULE + '.preferences.v1';
-const preferenceKeys = [...Object.keys(DEFAULTS), 'styleChoice'].filter(k => k !== 'books' && k !== 'proxy');
+const preferenceKeys = [...Object.keys(DEFAULTS), 'styleChoice'].filter(k => k !== 'books' && k !== 'proxy' && k !== 'scanProxy');
 function readPreferences(storage) {
     try {
         const data = JSON.parse(storage?.getItem?.(backupKey) || 'null');
@@ -116,6 +117,7 @@ export function S() {
         const previous = all.prism_translator;
         const copy = previous ? structuredClone(previous) : structuredClone(DEFAULTS);
         if (copy.proxy) copy.proxy.key = '';
+        if (copy.scanProxy) copy.scanProxy.key = '';
         copy.autoTranslate = copy.autoGreeting = copy.clearAltOnMerge = false;
         all[MODULE] = copy;
         if (prefs) {
