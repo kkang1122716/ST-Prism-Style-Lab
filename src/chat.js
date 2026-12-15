@@ -34,6 +34,7 @@ export function decorate(id, node = null) {
     if (!el[0].querySelector('.pz-btn')) placeButtons(el);
     if (!ours || el.hasClass('pz-orig-view')) return;
     const box = el[0].querySelector('.mes_text');
+    showDialogueSources(box, m, S().pairDialogue);
     if (S().notePlace !== 'line') gatherFootnotes(box);
     markLength(m, p?.s, box, 'pz-short', '원문보다 많이 짧아요. 빠진 내용이 있는지 비교해 보세요.');
     markLength(m, p?.long, box, 'pz-expanded', '번역이 유난히 길어요. 원문에 없는 묘사가 생겼는지 비교해 보세요.');
@@ -226,7 +227,7 @@ function toggleOriginal(id) {
 /* ------------------------------------------------------------------ */
 
 const BLOCK = /^(P|LI|H[1-6]|BLOCKQUOTE|TD|TH|DT|DD)$/;
-const OURS = 'pz-orig pz-acts';
+const OURS = 'pz-orig pz-acts pz-dialogue-source';
 const isOurNode = (n) => n.classList && OURS.split(' ').some(c => n.classList.contains(c));
 const childIndex = (el) => [...el.parentElement.children].filter(x => !isOurNode(x)).indexOf(el);
 const swapped = new WeakMap(); // block -> translated innerHTML (replace mode)
@@ -296,7 +297,7 @@ function blockText(block) {
         for (let c = n.firstChild; c; c = c.nextSibling) {
             if (c.nodeType === 3) { out += c.data; continue; }
             if (c.nodeType !== 1) continue;
-            if (c.matches('button, [role="button"], [aria-hidden="true"], .fa-solid, .fa, .mes_button')) continue;
+            if (c.matches('.pz-dialogue-source, button, [role="button"], [aria-hidden="true"], .fa-solid, .fa, .mes_button')) continue;
             if (c.tagName === 'BR') { out += ' '; continue; }
             if (c.classList.contains('pz-orig') || c.classList.contains('pz-acts') || c.classList.contains('pz-footnotes')) continue;
             if (c.tagName === 'SUP' || c.tagName === 'SMALL') {
@@ -351,6 +352,58 @@ export function slotsOfBlock(m, block, seg = segmentize(m.mes), now = currentBod
         end = range.end;
     }
     return end === shown.length ? hits : [];
+}
+
+// Match only complete quotation pairs. Leave ambiguous or reformatted passages alone.
+function quotes(text) {
+    return [...text.matchAll(/"([^"\n]+)"|“([^”\n]+)”|「([^」\n]+)」|『([^』\n]+)』|«([^»\n]+)»/gu)];
+}
+
+export function dialoguePairs(slot, translated) {
+    if (slot.status || !translated || slot.body === translated) return [];
+    const source = quotes(plain(slot.body));
+    const target = quotes(plain(withoutNotes(translated)));
+    if (source.length !== target.length) return [];
+    return source.map((m, i) => ({ source: m[0], target: target[i][0] }));
+}
+
+// Only change the visible DOM. Saved translations, context and edits stay monolingual.
+export function showDialogueSources(box, m, enabled) {
+    if (!box) return;
+    if (!enabled) {
+        box.querySelectorAll('.pz-dialogue-source').forEach(el => el.remove());
+        return;
+    }
+    const seg = segmentize(m.mes), now = currentBodies(m, seg);
+    const blocks = leafBlocks(box);
+    for (const block of blocks.length ? blocks : [box]) {
+        if (swapped.has(block) || block.querySelector('.pz-dialogue-source, pre, code, textarea')) continue;
+        const pairs = slotsOfBlock(m, block, seg, now).flatMap(k => dialoguePairs(seg.slots[k], now[k]));
+        if (!pairs.length) continue;
+        const nodes = [];
+        const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+        let text = '';
+        while (walker.nextNode()) {
+            const node = walker.currentNode;
+            if (node.parentElement.closest('button, .pz-orig, .pz-acts, .pz-footnotes, sup, small, [aria-hidden="true"]')) continue;
+            nodes.push({ node, start: text.length });
+            text += node.data;
+        }
+        const hits = quotes(text);
+        if (hits.length !== pairs.length || hits.some((h, i) => norm(h[0]) !== norm(pairs[i].target))) continue;
+        // Insert backwards so offsets in a shared text node remain valid.
+        for (let i = hits.length - 1; i >= 0; i--) {
+            if (pairs[i].source === pairs[i].target) continue;
+            const { node, start } = nodes.findLast(n => n.start <= hits[i].index);
+            const label = document.createElement('span');
+            label.className = 'pz-dialogue-source';
+            if (/[|｜]\s*$/.test(text.slice(0, hits[i].index))) label.classList.add('pz-after-speaker');
+            label.textContent = pairs[i].source;
+            const offset = hits[i].index - start;
+            const anchor = offset ? node.splitText(offset) : node;
+            anchor.before(label);
+        }
+    }
 }
 
 function actsHtml(ours) {

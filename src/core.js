@@ -66,6 +66,8 @@ export const DEFAULTS = Object.freeze({
     // prompt
     promptMode: 'translator',   // translator | preset
     langPrompts: {},
+    promptModes: {},
+    pairDialogue: false,
     // book
     useBook: true,
     learnEdits: true,           // lines fixed in the editor are kept and sent as examples of preferred wording

@@ -90,3 +90,16 @@ for (const [source, count, label] of [
         assert.equal(prompt.split('# Output format (mandatory)').length, 2);
     }
 }
+
+const layered = {
+    langPrompts: { Korean: 'COMMON {{nuance}}', 'English>Korean': 'EXTRA {{nuance}}' },
+    promptModes: { 'English>Korean': 'append' },
+};
+const make = () => buildSystem({ settings: layered, sourceLang: 'English', targetLang: 'Korean', text: 'Hello' });
+assert.match(make(), /COMMON [\s\S]*EXTRA/);
+assert.equal(make().match(/Express every detail/g).length, 1);
+layered.promptModes.Korean = 'append';
+assert.match(make(), /Translate from English into Korean[\s\S]*COMMON [\s\S]*EXTRA/);
+layered.promptModes['English>Korean'] = 'replace';
+assert.doesNotMatch(make(), /COMMON/);
+assert.match(make(), /EXTRA/);

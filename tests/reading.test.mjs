@@ -35,3 +35,9 @@ assert.equal(isOurs(message), true);
 message.mes += ' edited';
 assert.equal(isOurs(message), false);
 console.log('Original lookup, paragraph targeting, ambiguity and edit invalidation passed');
+
+const { dialoguePairs } = await import('../src/chat.js');
+assert.deepEqual(dialoguePairs({ body: 'He said, "Hello."' }, '그가 말했다. “안녕.”'), [{ source: '"Hello."', target: '“안녕.”' }]);
+assert.deepEqual(dialoguePairs({ body: '「你好」' }, '안녕'), []);
+assert.deepEqual(dialoguePairs({ body: '「你好」', status: true }, '“안녕”'), []);
+assert.equal(dialoguePairs({ body: '「はい」「いいえ」' }, '“네.” “아니요.”').length, 2);

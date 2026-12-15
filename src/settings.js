@@ -131,6 +131,7 @@ function html() {
         </div>
         <div class="pz-note">Prism 설정과 팝업에만 적용돼요. 채팅 글자 크기는 그대로예요.</div>
       `) + sec('read', 'fa-hand-pointer', '읽기 · 문단 탭', `
+        ${tog('pairDialogue', '대사만 원문 병기', '따옴표로 구분된 대사는 원문 아래에 번역을 보여요. 지문은 번역만 보여요. 추가 번역 비용은 없어요.')}
         ${tog('tapOriginal', '번역된 문단을 누르면 원문 보기')}
         <div class="pz-sub">원문 보는 방식</div>
         ${seg('origMode', 'pz_orig', [['below', '아래에 펼치기', 'fa-arrow-down-short-wide'], ['bubble', '말풍선', 'fa-comment'], ['replace', '그 문단만 바꾸기', 'fa-right-left']])}
@@ -197,9 +198,11 @@ function html() {
           <i class="fa-solid fa-arrow-right pz-langs-arrow"></i>
           <label class="pz-field"><span>보는 언어</span><select class="text_pole" id="pz_prompt_lang">${langOptions(false)}</select></label>
         </div>
+        <label class="pz-row-inline">적용 방식<select id="pz_prompt_mode" class="text_pole"><option value="replace">대체하기</option><option value="append">추가하기</option></select></label>
+        <div class="pz-note" id="pz_prompt_hint"></div>
         <div class="pz-row-inline"><span class="pz-badge" id="pz_prompt_badge"></span></div>
-        <textarea class="text_pole pz-prompt" id="pz_prompt_text" rows="11"></textarea>
-        <div class="pz-note">언어 조합마다 따로 저장돼요. 예를 들어 <b>중국어 → 한국어</b>와 <b>영어 → 한국어</b>에 서로 다른 프롬프트를 넣을 수 있어요. 조합 전용 프롬프트가 없으면 <b>모든 언어 (공통) → 그 보는 언어</b> 프롬프트를, 그것도 없으면 기본값을 써요. 이야기 언어가 “자동 감지”면 메시지마다 언어를 보고 맞는 조합 칸을 골라요(알 수 없으면 공통). 칸을 비우면 다음 단계로 돌아가요.</div>
+        <textarea class="text_pole pz-prompt" id="pz_prompt_text" rows="11" spellcheck="false"></textarea>
+        <div class="pz-note">자동 감지는 메시지마다 맞는 조합을 골라요. 전용 칸이 비어 있으면 공통을 써요. 대사 원문은 화면 → 대사만 원문 병기에서 켜세요. 이 칸에 병기 지시는 넣지 않아도 돼요.</div>
         <div class="pz-sub">넣을 수 있는 변수 <span class="pz-sub-hint">· 모두 선택, 누르면 커서 자리에 들어가요</span></div>
         <div class="pz-vars">${PROMPT_VARS.map(v => `
           <button class="pz-var" data-var="${v.name}" title="${esc(v.desc)}"><code>{{${v.name}}}</code><span>${esc(v.label)}</span></button>`).join('')}
@@ -375,7 +378,7 @@ function inheritedPrompt() {
     const lp = { ...S().langPrompts };
     delete lp[promptKey()];
     const src = $('#pz_prompt_src').val();
-    return promptSource({ langPrompts: lp }, $('#pz_prompt_lang').val(), src === '*' ? null : src);
+    return promptSource({ langPrompts: lp, promptModes: S().promptModes }, $('#pz_prompt_lang').val(), src === '*' ? null : src);
 }
 
 function promptBadge() {
@@ -389,15 +392,21 @@ function promptBadge() {
 
 /** Advice under the style prompt: only for a prompt the user wrote (the defaults are known good). */
 function showPromptLint() {
-    const notes = S().langPrompts[promptKey()] ? lintPrompt($('#pz_prompt_text').val()) : [];
+    const notes = S().langPrompts[promptKey()] ? lintPrompt(promptSource(S(), $('#pz_prompt_lang').val(), $('#pz_prompt_src').val()).text) : [];
     $('#pz_prompt_lint').html(notes.map(n => `<div class="pz-note ${n.level === 'warn' ? 'warn' : ''}"><i class="fa-solid ${n.level === 'warn' ? 'fa-triangle-exclamation' : 'fa-circle-info'}"></i> ${esc(n.msg)}</div>`).join(''));
 }
 
+let promptTimer;
 function loadPrompt() {
+    clearTimeout(promptTimer);
+    const append = S().promptModes[promptKey()] === 'append';
+    const base = $('#pz_prompt_src').val() === '*' ? '기본 문체 프롬프트' : '공통 프롬프트';
+    $('#pz_prompt_mode').val(append ? 'append' : 'replace');
+    $('#pz_prompt_hint').text(append ? base + ' 뒤에 붙일 내용만 적어 주세요.' : base + '를 이 칸의 내용으로 바꿔요. 고정 규칙은 유지돼요.');
     $('#pz_task_rules').text(taskBody($('#pz_prompt_lang').val(), $('#pz_prompt_src').val()));
     const custom = S().langPrompts[promptKey()];
     const has = typeof custom === 'string' && !!custom.trim();
-    $('#pz_prompt_text').val(has ? custom : inheritedPrompt().text);
+    $('#pz_prompt_text').val(has ? custom : append ? '' : inheritedPrompt().text);
     promptBadge();
     showPromptLint();
 }
@@ -467,7 +476,7 @@ export function mountSettings() {
     refreshPanel();
     const root = $('#pz_settings');
 
-    root.on('input change', '[data-k]', function () {
+    root.on('input change', '[data-k]', function (event) {
         const s = S();
         let v;
         if (this.type === 'checkbox') v = this.checked;
@@ -480,7 +489,7 @@ export function mountSettings() {
         const k = this.dataset.k;
         if (k === 'viewLang' || k === 'storyLang') promptToCurrent();
         if (k === 'enabled' || k === 'btnPlace' || k.startsWith('btns.')) refreshButtons();
-        if (k === 'enabled') decorateAll();
+        if (k === 'enabled' || (k === 'pairDialogue' && event.type === 'change')) decorateAll();
         if (k === 'autoTranslate') syncChatAuto();
         if (k === 'notePlace') ctx().chat.forEach((m, i) => { if (isOurs(m) && $(`#chat .mes[mesid="${i}"]`).length) rerender(i); });
     });
@@ -513,12 +522,18 @@ export function mountSettings() {
     });
 
     $('#pz_prompt_src, #pz_prompt_lang').on('change', loadPrompt);
-    $('#pz_prompt_text').on('input', function () {
-        const key = promptKey();
-        if (!this.value.trim() || this.value === inheritedPrompt().text) delete S().langPrompts[key]; else S().langPrompts[key] = this.value;
+    $('#pz_prompt_mode').on('change', function () {
+        S().promptModes[promptKey()] = this.value;
         save();
-        promptBadge();
-        showPromptLint();
+        loadPrompt();
+    });
+    $('#pz_prompt_text').on('input', function () {
+        const key = promptKey(), s = S();
+        if (!this.value.trim() || (s.promptModes[key] !== 'append' && this.value === inheritedPrompt().text)) delete s.langPrompts[key];
+        else s.langPrompts[key] = this.value;
+        save();
+        clearTimeout(promptTimer);
+        promptTimer = setTimeout(() => { promptBadge(); showPromptLint(); }, 300);
     });
     $('#pz_settings .pz-vars').on('click', '.pz-var', function () {
         const box = document.getElementById('pz_prompt_text');

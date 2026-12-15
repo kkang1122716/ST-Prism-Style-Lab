@@ -671,3 +671,13 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
     .pz-whole .pz-replace { grid-template-columns: repeat(2,minmax(0,1fr)); }
     .pz-whole .pz-replace button { grid-column: 1/-1; width: 100%; }
 }
+
+#chat .mes_text .pz-dialogue-source {
+    display: block;
+    font-size: .94em;
+    font-weight: 400;
+    opacity: .82;
+    overflow-wrap: anywhere;
+}
+#chat .mes_text .pz-dialogue-source.pz-after-speaker { display: inline; }
+#chat .mes_text .pz-dialogue-source.pz-after-speaker::after { content: "\A"; white-space: pre; }
