@@ -1,4 +1,4 @@
-import { taskRules } from '../lib/directive.js';
+import { rolePriorities, taskBody } from '../lib/directive.js';
 import { popupSurface } from './surface.js';
 import { renderStyles } from './styles.js';
 import { currentStyle, translationTargets, requestGroups, storyLangOf } from './core.js';
@@ -216,6 +216,7 @@ function html() {
           <div class="pz-note">한 번의 번역 요청은 아래 순서로 만들어져요. 내 문체 프롬프트에서 지워도 이 부분은 늘 붙어요.</div>
           <ol class="pz-order">
             <li class="pz-order-opt">내 프리셋 <small>“내 프리셋도 함께”일 때만</small></li>
+            <li class="pz-order-fixed">역할과 최우선 원칙 <small>고정</small></li>
             <li class="pz-order-mine"><b>내 문체 프롬프트</b> <small>위 칸</small></li>
             <li class="pz-order-opt">말투 메모 <small>이 메시지에 나오는 인물만 · 말투·용어집 카드</small></li>
             <li class="pz-order-opt">용어집 <small>이 메시지에 나오는 용어만</small></li>
@@ -228,6 +229,7 @@ function html() {
             <li class="pz-order-opt">고전 구절 규칙 <small>“고전 구절은 한자음으로”를 켰을 때 · 번역 스타일 카드</small></li>
             <li class="pz-order-fixed">원문 <small>사용자 메시지로 따로 · [#1] [#2] … 번호 붙은 줄</small></li>
           </ol>
+          <div class="pz-sub">역할과 최우선 원칙 (고정)</div><pre class="pz-fixed-text">${esc(rolePriorities)}</pre>
           <div class="pz-sub">작업 규칙 (고정)</div><pre class="pz-fixed-text" id="pz_task_rules"></pre>
           <div class="pz-sub">출력 형식 규칙 (고정)</div><pre class="pz-fixed-text">${esc(formatRules(true))}</pre>
           <div class="pz-sub">역주 규칙 (역주 달기를 켰을 때)</div><pre class="pz-fixed-text">${esc(NOTES_RULES)}</pre>
@@ -392,7 +394,7 @@ function showPromptLint() {
 }
 
 function loadPrompt() {
-    $('#pz_task_rules').text(taskRules($('#pz_prompt_lang').val(), $('#pz_prompt_src').val()));
+    $('#pz_task_rules').text(taskBody($('#pz_prompt_lang').val(), $('#pz_prompt_src').val()));
     const custom = S().langPrompts[promptKey()];
     const has = typeof custom === 'string' && !!custom.trim();
     $('#pz_prompt_text').val(has ? custom : inheritedPrompt().text);

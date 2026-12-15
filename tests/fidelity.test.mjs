@@ -48,7 +48,7 @@ settings.langPrompts[from + '>' + to] = 'My custom prompt';
 assert.ok(await translateMessage(0, { nuance: 'martial' }));
 assert.equal(calls.length, 2);
 for (const request of calls) checkRules(request[0].content);
-assert.ok(calls[0][0].content.startsWith('My custom prompt'));
+assert.ok(calls[0][0].content.includes('My custom prompt'));
 assert.ok(calls[0][1].content.includes('Message author: Narrator.'));
 assert.ok(calls[0][1].content.includes(source));
 assert.ok(calls[1][1].content.includes(draft));

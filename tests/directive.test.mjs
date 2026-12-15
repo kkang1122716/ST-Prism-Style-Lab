@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
-import { taskRules } from '../lib/directive.js';
+import { rolePriorities, taskBody, taskRules } from '../lib/directive.js';
 import { buildSystem, buildMergeSystem, buildPolishSystem } from '../lib/prompt.js';
 import { resolveStyle } from '../lib/styles.js';
 import { S, translateSlots } from '../src/core.js';
+
+function checkRules(prompt, target, source) {
+    assert.equal(prompt.split(rolePriorities).length, 2);
+    assert.equal(prompt.split(taskBody(target, source)).length, 2);
+    assert.ok(prompt.indexOf(rolePriorities) < prompt.indexOf('## 1. Reading'));
+}
 
 const calls = [], cache = new Map();
 const c = {
@@ -40,12 +46,15 @@ for (const lang of ['Korean', 'Japanese', 'English']) {
         buildSystem({ settings: { langPrompts: { [lang]: 'My style' } }, sourceLang: from, targetLang: lang, text }),
         buildMergeSystem(lang, '', '', from), buildPolishSystem(lang, from),
     ]) {
-        assert.equal(system.split(rules).length, 2);
+        checkRules(system, lang, from);
         assert.doesNotMatch(system, /only words that exist in a standard dictionary/);
     }
 }
 for (const s of systems) {
-    assert.ok(s.includes(taskRules(to, from)));
+    checkRules(s, to, from);
+    assert.ok(s.startsWith(rolePriorities));
+    assert.match(s, /# Style[\s\S]*original meaning\.[\s\S]*## 1\. Reading/);
+    assert.doesNotMatch(s, /original wording|Preserve each speaker’s voice|Choose equivalent idioms/);
     assert.match(s, /분석질하다/);
     assert.match(s, /그랬잖아/);
     assert.match(s, /recurring wording/);
@@ -75,7 +84,9 @@ for (const [source, count, label] of [
         buildSystem({ settings, sourceLang: source, targetLang: 'Korean', text }),
         buildMergeSystem('Korean', '', '', source), buildPolishSystem('Korean', source),
     ]) {
-        assert.equal(prompt.split(rules).length, 2);
+        checkRules(prompt, 'Korean', source);
+        assert.equal((prompt.match(/^Source: /gm) || []).length, count);
+        assert.match(prompt, /# Final Check[\s\S]*# Task Boundaries/);
         assert.equal(prompt.split('# Output format (mandatory)').length, 2);
     }
 }

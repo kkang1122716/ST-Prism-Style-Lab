@@ -95,10 +95,10 @@ s.langPrompts = { 'Chinese (Simplified)>Korean': 'ZH PROMPT', 'English>Korean': 
 chat.push({ name: 'Ann', mes: '他看着她笑了。她不知道该对他说什么，但这个夜晚很冷。', is_user: false, extra: {} });
 globalThis.replyFor = () => '[#1] 그는 그녀를 보며 웃었다.';
 await core.translateMessage(chat.length - 1);
-assert.ok(globalThis.lastSystem.startsWith('ZH PROMPT'), 'Chinese pair prompt');
+assert.ok(globalThis.lastSystem.includes('ZH PROMPT'), 'Chinese pair prompt');
 chat.push({ name: 'Ann', mes: 'He looked at her and smiled. She was not sure what to say to him.', is_user: false, extra: {} });
 await core.translateMessage(chat.length - 1);
-assert.ok(globalThis.lastSystem.startsWith('EN PROMPT'), 'English pair prompt');
+assert.ok(globalThis.lastSystem.includes('EN PROMPT'), 'English pair prompt');
 assert.equal(core.storyLangOf('짧은 한국어 문장이에요. 이건 보는 언어라서 자동으로 둬요.'), 'Auto');
 
 // Fixed story language, message in another language: one notice per chat and language.

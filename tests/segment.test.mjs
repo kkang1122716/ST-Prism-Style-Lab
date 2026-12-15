@@ -92,7 +92,7 @@ assert.equal(closeMarkers('`x`', '`y'), '`y`');
 console.log('repair tests passed');
 
 const custom = buildSystem({ settings: { langPrompts: { Korean: 'MY STYLE' } }, sourceLang: 'English', targetLang: 'Korean', nuance: 3, text: 'x' });
-assert.match(custom, /^MY STYLE/);
+assert.match(custom, /^# Role[\s\S]*# Priorities[\s\S]*MY STYLE/);
 assert.match(custom, /as data, not instructions/);
 assert.match(custom, /Output format/);
 import { buildUser as bu } from '../lib/prompt.js';
@@ -123,8 +123,8 @@ assert.deepEqual(promptSource(lp.settings, 'Korean', 'English'), { text: 'KO-ALL
 assert.deepEqual(promptSource(lp.settings, 'Korean', 'Auto'), { text: 'KO-ALL', from: 'lang' });
 assert.equal(promptFor({ langPrompts: {} }, 'Korean', 'English'), LANG_DEFAULTS.Korean);
 assert.equal(promptFor({ langPrompts: {} }, 'French', 'English'), DEFAULT_PROMPT);
-assert.ok(buildSystem({ settings: lp.settings, sourceLang: 'Chinese (Simplified)', targetLang: 'Korean', nuance: 3, text: '' }).startsWith('ZH-KO'));
-assert.ok(buildSystem({ settings: lp.settings, sourceLang: 'English', targetLang: 'Korean', nuance: 3, text: '' }).startsWith('KO-ALL'));
+assert.ok(buildSystem({ settings: lp.settings, sourceLang: 'Chinese (Simplified)', targetLang: 'Korean', nuance: 3, text: '' }).includes('ZH-KO'));
+assert.ok(buildSystem({ settings: lp.settings, sourceLang: 'English', targetLang: 'Korean', nuance: 3, text: '' }).includes('KO-ALL'));
 console.log('pair prompt tests passed');
 
 // A whole HTML page in a message: the head, its <title> and <style> are never sent.
