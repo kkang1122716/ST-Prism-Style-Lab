@@ -2,7 +2,7 @@ import { rolePriorities, taskBody } from '../lib/directive.js';
 import { popupSurface } from './surface.js';
 import { renderStyles } from './styles.js';
 import { currentStyle, translationTargets, requestGroups, storyLangOf } from './core.js';
-// Settings drawer and the prompt preview. The voice & glossary manager is in book.js.
+// Settings panel and the prompt preview. The voice & glossary manager is in book.js.
 
 import { LANGS, LANG_LABEL, PROMPT_VARS, lintPrompt, formatRules, NOTES_RULES, CLASSIC_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
 import { tidy } from '../lib/segment.js';
@@ -27,13 +27,31 @@ const sec = (id, icon, title, body) => `
       <h4 class="pz-sec-h"><i class="fa-solid ${icon}" aria-hidden="true"></i><span>${title}</span><small data-sum="${id}"></small></h4>
       <div class="pz-sec-body">${body}</div>
     </section>`;
+const paths = {
+    home: 'M3 10 12 3l9 7v11h-6v-7H9v7H3Z',
+    collect: 'M12 6Q7 3 2 5v15q5-2 10 1 5-3 10-1V5q-5-2-10 1v15',
+    prompt: 'M4 16 17 3a3 3 0 0 1 4 4L8 20l-6 2ZM14 6l4 4',
+    view: 'M2 12Q12-4 22 12 12 28 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+    store: 'M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0v12a9 3 0 0 0 18 0V6M3 12a9 3 0 0 0 18 0',
+    tr: 'M2 6h12M8 3v3m3 0Q10 14 3 17M5 9l6 6m1 6 5-12 5 12m-8-4h6',
+    style: 'M3 21 15 9M6 18Q3 9 13 4l8-2q0 7-3 10h-5l3 2q-4 5-10 4',
+    model: 'M5 5h14v14H5ZM9 9h6v6H9ZM9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
+    next: 'm9 5 7 7-7 7',
+    swap: 'M3 8h18l-5-5m5 13H3l5 5',
+    check: 'm4 12 5 5L20 6',
+};
+const glyph = key => `<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="${paths[key]}"/></svg>`;
 const TABS = [
-    ['tr', 'fa-language', '번역', 'lang'],
-    ['style', 'fa-feather-pointed', '문체·말투·용어', 'style'],
-    ['view', 'fa-display', '화면', 'read'],
-    ['model', 'fa-microchip', '모델', 'model'],
-    ['prompt', 'fa-scroll', '프롬프트', 'prompt'],
-    ['store', 'fa-database', '저장', 'store'],
+    ['home', '홈'],
+    ['collect', '수집'],
+    ['prompt', '지침'],
+    ['view', '화면'],
+    ['store', '저장'],
+];
+const shortcuts = [
+    ['tr', '번역 설정', 'lang'],
+    ['style', '문체·말투 관리', 'style'],
+    ['model', '모델 연결', 'model'],
 ];
 const fontPicker = (key, label, min, max, initial) => `
     <label class="pz-field"><span>${label}</span>
@@ -45,8 +63,8 @@ const THEMES = { glass: '유리', soft: '소프트', flat: '맑은 면' };
 const MODES = { auto: '자동', light: '밝게', dark: '어둡게' };
 const LOGO = `<svg class="pz-logo" viewBox="0 0 44 28" fill="none" aria-hidden="true"><path d="M1 15.5H14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M10 24L18 4L26 24Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><g stroke-width="2.1" stroke-linecap="round"><path d="M22.5 14L43 5" stroke="#FF6B6B"/><path d="M22.8 14.6L43 9.5" stroke="#FF9F43"/><path d="M23 15.2L43 14" stroke="#F5C518"/><path d="M23 15.8L43 18.5" stroke="#3CC872"/><path d="M22.8 16.4L43 23" stroke="#3D9BFF"/><path d="M22.5 17L43 27" stroke="#8E6CFF"/></g></svg>`;
 const pane = (id, body) => `
-      <div class="pz-pane" data-pane="${id}" role="tabpanel">
-        <button type="button" class="pz-back"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i> 설정 목록</button>
+      <div class="pz-pane" data-pane="${id}" tabindex="-1">
+        <button type="button" class="pz-back"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i> 홈으로</button>
         ${body}
       </div>`;
 
@@ -62,24 +80,29 @@ const BOOK = sec('book', 'fa-book-open', '말투 · 용어집', `
         </div>
       `);
 
+const ART = `<svg aria-hidden="true" viewBox="0 0 220 156"><defs><linearGradient id="pz-glow" x2="1" y2="1"><stop stop-color="#ffffff"/><stop offset=".5" stop-color="#cbb9ff"/><stop offset="1" stop-color="#8570ea"/></linearGradient><linearGradient id="pz-face" x2=".8" y2="1"><stop stop-color="#c0fcff"/><stop offset=".54" stop-color="#9ab4fd"/><stop offset="1" stop-color="#6d59e2"/></linearGradient></defs><ellipse cx="137" cy="129" rx="54" ry="6" fill="#6457c5" opacity=".12"/><path d="M125 16L68 107L149 130Z" fill="url(#pz-glow)"/><path d="M125 16L149 130L192 104Z" fill="url(#pz-face)"/><path d="M68 107L131 85L192 104L149 130Z" fill="#7762d9" opacity=".55"/><path d="M125 16L131 85L68 107Z" fill="white" opacity=".3"/><path d="M68 107L125 16L192 104L149 130Z M125 16L149 130" stroke="white" fill="none" opacity=".85"/><path d="M15 98L137 68" stroke="white" stroke-width="3"/><path d="M137 68L225 30v14Z" fill="#ff8c9e"/><path d="M137 68L225 44v14Z" fill="#ffc080"/><path d="M137 68L225 58v14Z" fill="#ffe890"/><path d="M137 68L225 72v14Z" fill="#8ae7c8"/><path d="M137 68L225 86v14Z" fill="#93d3ff"/><path d="M137 68L225 100v14Z" fill="#b0a9ff"/></svg>`;
+
 function html() {
     return `
-<div id="pz_settings" class="pz">
-  <div class="inline-drawer">
-    <div class="inline-drawer-toggle inline-drawer-header">
-      <b class="pz-brand">${LOGO}Prism 스타일 실험실</b>
-      <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
-    </div>
-    <div class="inline-drawer-content">
-     <div class="pz-shell">
-      <div class="pz-hero">
-        ${tog('enabled', `<span class="pz-brand">${LOGO}<b>Prism 번역기</b> <small>스타일 실험실</small></span>`, '')}
-        <div class="pz-overview"><span data-sum="pair"></span><span data-sum="recipe"></span><span data-sum="auto"></span></div>
-        <div id="pz_quick">
+<dialog id="pz_settings" class="pz" aria-label="Prism 설정">
+    <div class="pz-shell">
+      <div class="pz-top">
+        ${tog('enabled', `<span class="pz-brand">${LOGO}<b>Prism</b></span>`)}
+        <button type="button" id="pz_close" aria-label="설정 닫기" autofocus>×</button>
+      </div>
+      <nav class="pz-rail" aria-label="Prism 메뉴">${TABS.map(([id, name]) => `
+        <button type="button" data-page="${id}" ${id === 'collect' ? 'id="pz_collect"' : ''}>${glyph(id)}${name}</button>`).join('')}
+      </nav>
+      <div class="pz-panes">
+       <div class="pz-pane" tabindex="-1" data-pane="home">
+        <div class="pz-banner">${ART}<small>MY CHAT</small><b id="pz_chat_name"></b><span data-sum="pair"></span></div>
+        <div class="pz-columns">
+        <div class="pz-stack">
+        <div class="pz-sec">
         <div id="pz_pair">
         <div class="pz-langs">
           <label class="pz-field"><span>이야기 언어</span><select class="text_pole" data-k="storyLang">${langOptions(true)}</select></label>
-          <button type="button" class="pz-swap" id="pz_swap" title="서로 바꾸기" aria-label="언어 서로 바꾸기"><i class="fa-solid fa-arrow-right-arrow-left"></i></button>
+          <button type="button" class="pz-swap" id="pz_swap" title="서로 바꾸기" aria-label="언어 서로 바꾸기">${glyph('swap')}</button>
           <label class="pz-field"><span>보는 언어</span><select class="text_pole" data-k="viewLang">${langOptions(false)}</select></label>
         </div>
         <div class="pz-chat-auto" id="pz_chat_auto">
@@ -89,19 +112,24 @@ function html() {
           <div class="pz-note" id="pz_chat_auto_note"></div>
         </div>
         </div>
-        <div id="pz_styles"></div>
         </div>
-      </div>
-
-      <button type="button" class="menu_button pz-wide" id="pz_collect"><i class="fa-solid fa-book-open"></i> 말투·용어 수집</button>
-      <nav class="pz-tabs" role="tablist" aria-label="Prism 설정 묶음">${TABS.map(([id, icon, name, sum]) => `
-        <button type="button" class="pz-tab" role="tab" data-tab="${id}" aria-selected="false"><span class="pz-tab-ic"><i class="fa-solid ${icon}" aria-hidden="true"></i></span><span class="pz-tab-text"><b>${name}</b><small data-sum="${sum}"></small></span></button>`).join('')}
-      </nav>
-      <div class="pz-panes">
-
+        <div class="pz-sec">
+          <div id="pz_styles"></div>
+          ${tog('pairDialogue', '대사만 원문 병기')}
+          ${tog('notes', '역주 달기')}
+        </div>
+        </div>
+        <div class="pz-stack">
+          <div class="pz-sec pz-links">
+          <button type="button" data-page="collect">${glyph('collect')}<span>말투·용어 수집<small data-sum="book"></small></span>${glyph('next')}</button>
+          ${shortcuts.map(([id, name, sum]) => `<button type="button" data-page="${id}">${glyph(id)}<span>${name}<small data-sum="${sum}"></small></span>${glyph('next')}</button>`).join('')}
+          </div>
+        </div>
+        </div>
+       </div>
       ${pane('tr', sec('lang', 'fa-language', '언제 번역할지', `
         <div class="pz-note">이야기 언어를 <b>자동 감지</b>로 두면 메시지마다 언어를 보고, 프롬프트 카드에 그 언어 조합 칸이 있으면 그걸 써요. 언어를 정해 두었는데 다른 언어 메시지가 오면 한 번 알려 드려요.</div>
-        ${tog('autoTranslate', 'AI 응답 자동 번역', '모든 채팅방의 기본값이에요. 채팅방마다 위에서 따로 정할 수 있어요')}
+        ${tog('autoTranslate', 'AI 응답 자동 번역', '모든 채팅방의 기본값이에요. 채팅방마다 홈에서 따로 정할 수 있어요')}
         ${tog('autoGreeting', '첫 인사말(그리팅)도 자동 번역', '새 채팅을 만들 때만 적용해요. 기존 채팅을 다시 열 때는 요청하지 않아요.')}
         ${tog('translateUser', '내 메시지도 번역')}
         ${tog('skipSameLang', '이미 보는 언어인 문장은 건너뛰기', '줄마다 확인해서 이미 보는 언어인 줄은 그대로 둬요')}
@@ -261,10 +289,8 @@ function html() {
         <div class="pz-note">번역문은 SillyTavern 기본 칸(display_text)에 저장돼서, Prism을 지워도 채팅에 그대로 남아요.</div>
       `))}
       </div>
-     </div>
     </div>
-  </div>
-</div>`;
+</dialog>`;
 }
 
 /* ---------------- binding ---------------- */
@@ -290,6 +316,9 @@ function syncForm() {
 function derived() {
     const s = S();
     $('#pz_settings [data-show]').each(function () { $(this).toggle(this.dataset.show === s.apiMode); });
+    $('#pz_launch_enabled').prop('checked', s.enabled);
+    const owner = bookOwner();
+    $('#pz_chat_name').text(owner?.name || '번역 설정');
     $('#pz_input_btn').toggle(!!(s.enabled && s.inputButton));
     $('body').toggleClass('pz-off', !s.enabled);
     $('#pz_settings').toggleClass('pz-disabled', !s.enabled);
@@ -297,7 +326,7 @@ function derived() {
     const whole = Number(s.batchChars) === 0;
     $('#pz_batch_note').toggleClass('warn', whole).text(whole
         ? '긴 메시지도 한 번에 보내요. 답이 “최대 응답 토큰”에 걸리면 뒤쪽이 잘려서 그 줄들만 다시 요청해요. 긴 메시지를 자주 번역한다면 최대 응답 토큰을 넉넉히(예: 8000 이상) 올려 두세요.'
-        : '글자 수나 줄 수가 한도를 넘으면 나눠 보내요. 프롬프트 탭의 전송 내용 미리보기에서 예상 횟수를 확인하세요.');
+        : '글자 수나 줄 수가 한도를 넘으면 나눠 보내요. 지침 탭의 전송 내용 미리보기에서 예상 횟수를 확인하세요.');
     $('#pz_pm_note').text(s.promptMode === 'preset'
         ? '채팅 완성(Chat Completion) 프리셋에서 켜 둔 프롬프트(메인·탈옥·커스텀 등)를 번역 프롬프트 앞에 붙여요. 채팅 기록·캐릭터 카드는 보내지 않아요.'
         : '번역 프롬프트만 보내요. 내 프리셋·캐릭터 카드·채팅 기록은 들어가지 않아요.');
@@ -314,7 +343,7 @@ function derived() {
         buttons: s.btnPlace === 'bar' ? '바로 보이게' : '… 메뉴 안',
         model: ROUTE[s.apiMode],
         prompt: s.promptMode === 'preset' ? '프리셋 포함' : '번역 프롬프트만',
-        book: (() => { const b = getBook(); return b ? `말투 ${b.voices.length} · 용어 ${b.glossary.length} · 예시 ${b.examples.length}` : '캐릭터 채팅에서 사용'; })(),
+        book: (() => { const b = getBook(); return b ? `말투 ${b.voices.length} · 용어 ${b.glossary.length} · 예시 ${b.examples.length}` : owner ? '말투 0 · 용어 0 · 예시 0' : '캐릭터 채팅에서 사용'; })(),
         store: `번역본 ${s.keepVersions}개 보관${s.cacheOn ? ' · 캐시 켬' : ''}`,
     };
     for (const [k, v] of Object.entries(sum)) $(`#pz_settings [data-sum="${k}"]`).text(v);
@@ -338,25 +367,20 @@ function applyUiTheme() {
     el.classList.toggle('pz-light', !dark);
 }
 
-let tab = 'tr';
 function paneShown(id) {
-    const el = document.getElementById('pz_settings');
-    if (!el || tab !== id) return false;
-    // On a phone the list of tiles shows until one is opened.
-    return !window.matchMedia?.('(max-width: 768px)').matches || el.classList.contains('pz-open');
+    return document.getElementById('pz_settings')?.open && $('#pz_settings .pz-pane.on').data('pane') === id;
 }
-function showTab(id, open = true) {
-    tab = id;
-    const root = $('#pz_settings');
-    root.find('.pz-tab').each(function () {
-        const on = this.dataset.tab === id;
-        this.classList.toggle('on', on);
-        this.setAttribute('aria-selected', String(on));
+
+function showTab(id) {
+    const root = document.getElementById('pz_settings');
+    root.querySelectorAll('.pz-rail button').forEach(btn => {
+        btn.setAttribute('aria-current', btn.dataset.page === id ? 'page' : 'false');
     });
-    root.find('.pz-pane').each(function () { this.classList.toggle('on', this.dataset.pane === id); });
-    root.toggleClass('pz-open', !!open);
+    for (const pane of root.querySelectorAll('.pz-pane')) pane.classList.toggle('on', pane.dataset.pane === id);
+    root.querySelector('.pz-panes').scrollTop = 0;
+    if (root.open) root.querySelector('.pz-pane.on').focus({ preventScroll: true });
     if (id === 'model') fillProfiles();
-    if (id === 'store' && paneShown('store')) refreshStore();
+    if (id === 'store') refreshStore();
 }
 
 function fillProfiles() {
@@ -433,9 +457,9 @@ function syncChatAuto() {
     $('#pz_chat_auto input[data-chat-auto]').each(function () { this.checked = this.value === v; this.disabled = !open; });
     $('#pz_chat_auto').toggleClass('pz-disabled', !open);
     $('#pz_chat_auto_note').text(!open ? '채팅방을 열면 고를 수 있어요.'
-        : own === false ? '이 채팅방에서는 새 메시지도, 수정한 메시지도 저절로 번역하지 않아요. 번역 버튼으로는 번역돼요.'
-            : own === true ? '이 채팅방에서는 기본값과 상관없이 AI 응답을 자동 번역해요.'
-                : `지금은 기본값을 따라 ${S().autoTranslate ? '자동 번역해요' : '자동 번역하지 않아요'}. 이 채팅방에만 따로 정할 수 있어요.`);
+        : own === false ? '이 채팅에서는 번역 버튼을 눌러야 번역해요.'
+            : own === true ? '이 채팅의 새 AI 응답을 자동 번역해요.'
+                : `현재 기본값은 ${S().autoTranslate ? '자동' : '수동'}이에요.`);
 }
 
 export function refreshPanel() {
@@ -455,22 +479,29 @@ function refreshBookCount() {
 }
 
 export function mountSettings() {
-    $('#extensions_settings2').append(html());
-    // Reuse live controls (including any draft) when switching between tiles and tabs.
-    const phone = window.matchMedia('(max-width: 768px)');
-    const placeQuick = () => {
-        const quick = document.getElementById('pz_quick');
-        const pair = document.getElementById('pz_pair');
-        const styles = document.getElementById('pz_styles');
-        if (phone.matches) quick.append(pair, styles);
-        else {
-            document.querySelector('#pz_settings [data-card="lang"] .pz-sec-body').prepend(pair);
-            document.querySelector('#pz_settings [data-card="style"] .pz-sec-body').prepend(styles);
-        }
-    };
-    placeQuick();
-    phone.addEventListener('change', placeQuick);
-    showTab('tr', false);
+    $('#extensions_settings2').append(`<div id="pz_launcher">
+        <label class="pz-tog"><span class="pz-tog-text pz-brand">${LOGO} Prism 스타일 실험실</span>
+        <input type="checkbox" id="pz_launch_enabled"><i class="pz-tog-ui"></i></label>
+        <button type="button" class="menu_button pz-wide" id="pz_launch">Prism 설정 열기</button>
+    </div>`);
+    $('#leftSendForm').append('<div id="pz_launch_chat" class="interactable" role="button" tabindex="0" title="Prism 설정 열기" aria-label="Prism 설정 열기">' + LOGO + '</div>');
+    $('body').append(html());
+    const panel = document.getElementById('pz_settings');
+    $('#pz_launch, #pz_launch_chat').on('click', () => {
+        if (panel.open) return;
+        syncForm();
+        syncChatAuto();
+        showTab('home');
+        panel.showModal();
+    });
+    $('#pz_launch_chat').on('keydown', e => {
+        if (['Enter', ' '].includes(e.key)) { e.preventDefault(); e.currentTarget.click(); }
+    });
+    $('#pz_close').on('click', () => panel.close());
+    $('#pz_launch_enabled').on('change', function () {
+        $('#pz_settings [data-k="enabled"]').prop('checked', this.checked).trigger('change');
+    });
+    showTab('home');
     syncForm();
     promptToCurrent();
     hooks.onBookChanged = refreshBookCount;
@@ -487,6 +518,7 @@ export function mountSettings() {
         else if (this.dataset.type === 'number') { v = Number(this.value); if (!Number.isFinite(v)) return; }
         else v = this.value;
         setPath(s, this.dataset.k, v);
+        if (this.type === 'checkbox') root.find(`[data-k="${this.dataset.k}"]`).prop('checked', v);
         save();
         derived();
         const k = this.dataset.k;
@@ -503,10 +535,11 @@ export function mountSettings() {
         derived();
     });
     hooks.onChatAuto = () => { syncChatAuto(); derived(); };
-    root.on('click', '.pz-tab', function () { showTab(this.dataset.tab); });
-    root.on('click', '.pz-back', () => { root.removeClass('pz-open'); });
-    // The SillyTavern theme may have changed while the drawer was closed.
-    root.on('click', '.inline-drawer-header', applyUiTheme);
+    root.on('click', '[data-page]', function () {
+        if (this.dataset.page === 'collect') return openBook(refreshPanel, 'scan');
+        showTab(this.dataset.page);
+    });
+    root.on('click', '.pz-back', () => showTab('home'));
     $('#pz_swap').on('click', () => {
         const s = S();
         if (s.storyLang === 'Auto') { toastr.info('이야기 언어가 “자동 감지”면 바꿀 수 없어요.', 'Prism'); return; }
@@ -549,7 +582,6 @@ export function mountSettings() {
     $('#pz_prompt_reset').on('click', () => { delete S().langPrompts[promptKey()]; save(); loadPrompt(); });
     $('#pz_preview').on('click', openPreview);
 
-    $('#pz_collect').on('click', () => openBook(refreshPanel, 'scan'));
     $('#pz_book_open').on('click', () => openBook(refreshPanel));
     $('#pz_export').on('click', exportBook);
     $('#pz_import').on('click', () => $('#pz_import_file').trigger('click'));
@@ -580,7 +612,7 @@ export function mountSettings() {
         resetAutoQueue();
         await cacheClear();
         refreshStore();
-        if (first && ctx().chat[0] === first) await offerTranslation('캐시를 비웠어요. 저장된 번역은 그대로예요');
+        if (first && ctx().chat[0] === first) await offerTranslation('캐시를 비웠어요', '저장된 번역은 그대로예요.');
         else toastr.success('캐시를 비웠어요.', 'Prism');
     });
 }
@@ -638,36 +670,56 @@ function downloadTranslations(history) {
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-async function offerTranslation(title) {
-    const c = ctx(), messages = c.chat.slice();
+async function offerTranslation(title, note = '') {
+    const messages = ctx().chat.slice();
     if (!messages.length) return;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'pz-notice';
+    dialog.setAttribute('aria-label', title);
     const root = popupSurface('range');
-    root.innerHTML = `<b>${title}</b><span>이 채팅을 지금 다시 번역할까요?</span>
-        <select class="text_pole" aria-label="번역 범위">
-            <option value="none">하지 않음</option><option value="range">범위 지정</option><option value="all">전체</option>
-        </select>
-        <div hidden>메시지 번호 (0부터 시작, 양끝 포함)
-          <label>시작<input type="number" class="text_pole" min="0" max="${messages.length - 1}" value="0"></label>
-          <label>끝<input type="number" class="text_pole" min="0" max="${messages.length - 1}" value="${messages.length - 1}"></label>
+    const max = messages.length - 1;
+    root.innerHTML = `<b>${glyph('check')} ${esc(title)}</b>
+        ${note ? `<span>${esc(note)}</span>` : ''}
+        <button type="button" class="pz-choose">재번역 선택</button>
+        <div class="pz-options" hidden>
+            <label class="pz-field">이 채팅을 다시 번역할까요?
+                <select class="text_pole"><option value="range">범위 지정</option><option value="all">전체</option></select>
+            </label>
+            <div class="pz-interval">
+                <label class="pz-field">시작 번호<input type="number" class="text_pole" min="0" max="${max}" value="0" required></label>
+                <label class="pz-field">끝 번호<input type="number" class="text_pole" min="0" max="${max}" value="${max}" required></label>
+            </div>
+            <small>양끝 번호를 포함해 기존 번역도 다시 요청해요. 보관 개수에 따라 이전 번역이 밀려날 수 있고 API 비용이 발생할 수 있어요. 내 메시지는 번역 설정을 따라요.</small>
         </div>
-        <small>전체·범위는 화면 밖과 기존 Prism 번역도 다시 요청해요. 보관 개수에 따라 이전 번역이 밀려나며 API 비용이 발생할 수 있어요. 내 메시지는 번역 설정을 따라요.</small>`;
-    const mode = root.querySelector('select');
-    mode.onchange = () => { root.querySelector('div').hidden = mode.value !== 'range'; };
+        <button type="button" class="pz-dismiss" autofocus>확인</button>
+        <button type="button" class="pz-run" hidden>재번역</button>`;
+    dialog.append(root);
+    document.body.append(dialog);
+    const find = selector => root.querySelector(selector);
+    const mode = find('select');
+    const [start, end] = root.querySelectorAll('input');
     let range;
-    const result = await new c.Popup(root, c.POPUP_TYPE.TEXT, '', {
-        okButton: '확인', cancelButton: '닫기', onClosing: popup => {
-            if (popup.result !== c.POPUP_RESULT.AFFIRMATIVE || mode.value === 'none') return true;
-            const [first, last] = mode.value === 'all' ? [0, messages.length - 1]
-                : [...root.querySelectorAll('input')].map(el => el.valueAsNumber);
-            if (![first, last].every(Number.isInteger) || first < 0 || last < first || last >= messages.length) {
-                toastr.warning('시작과 끝 번호를 확인해 주세요.', 'Prism');
-                return false;
-            }
-            range = { first, last };
-            return true;
-        },
-    }).show();
-    if (!range || mode.value === 'none' || result !== c.POPUP_RESULT.AFFIRMATIVE) return;
+    find('.pz-choose').onclick = () => {
+        find('.pz-choose').hidden = true;
+        find('.pz-options').hidden = find('.pz-run').hidden = false;
+        find('.pz-dismiss').textContent = '하지 않음';
+        mode.focus();
+    };
+    mode.onchange = () => { find('.pz-interval').hidden = mode.value === 'all'; };
+    find('.pz-dismiss').onclick = () => dialog.close();
+    find('.pz-run').onclick = () => {
+        if (mode.value === 'all') range = { first: 0, last: max };
+        else {
+            if (!start.reportValidity()) return;
+            end.min = start.value;
+            if (!end.reportValidity()) return;
+            range = { first: start.valueAsNumber, last: end.valueAsNumber };
+        }
+        dialog.close();
+    };
+    await new Promise(resolve => { dialog.onclose = resolve; dialog.showModal(); });
+    dialog.remove();
+    if (!range) return;
     if (messages.some((m, i) => ctx().chat[i] !== m)) return toastr.warning('채팅이 바뀌어 요청하지 않았어요.', 'Prism');
     await translateChat(range);
 }
