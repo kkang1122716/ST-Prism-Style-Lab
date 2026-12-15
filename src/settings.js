@@ -10,7 +10,7 @@ import { callModel, listProfiles } from '../lib/api.js';
 import { cacheCount, cacheClear } from '../lib/cache.js';
 import { textIsLight } from '../lib/color.js';
 import { ctx, S, cancelAll, save, esc, hooks, bookOwner, getBook, buildMessages, forEachExtra, storageStats, isOurs, chatAuto, setChatAuto, inChat, autoOn } from './core.js';
-import { refreshButtons, decorateAll, rerender, translateChat } from './chat.js';
+import { resetAutoQueue, refreshButtons, decorateAll, rerender, translateChat } from './chat.js';
 import { openBook, exportBook, importBook } from './book.js';
 
 const langLabel = (l) => (l === 'Auto' ? '자동 감지' : LANG_LABEL[l] || l);
@@ -563,6 +563,7 @@ export function mountSettings() {
         const chat = ctx().chat, first = chat[0];
         if (!await ctx().Popup.show.confirm('이 채팅의 Prism 번역을 지울까요?', '원문은 그대로예요. 다른 확장이 만든 번역은 건드리지 않아요.')) return;
         if (ctx().chat !== chat || chat[0] !== first) return;
+        resetAutoQueue();
         cancelAll('removed');
         forEachExtra(x => { if (x.prism) { delete x.display_text; delete x.prism; } });
         await ctx().saveChat();
@@ -573,6 +574,7 @@ export function mountSettings() {
     });
     $('#pz_cache_clear').on('click', async () => {
         const first = ctx().chat[0];
+        resetAutoQueue();
         await cacheClear();
         refreshStore();
         if (first && ctx().chat[0] === first) await offerTranslation('캐시를 비웠어요. 저장된 번역은 그대로예요');

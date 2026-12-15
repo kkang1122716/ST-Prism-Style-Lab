@@ -1073,25 +1073,67 @@ function wantsAuto(m, type) {
     return true;
 }
 
-// History, card redraws and Prism view changes all emit RENDERED. Only consume
-// a matching new-message event once, after the host has inserted the DOM.
-let arrivals = new WeakMap();
+// A render alone never authorizes translation. Track fresh arrivals by chat and
+// index because other extensions can replace the message before it is drawn.
+const arrivals = new Map();
 let newGreeting = false;
-function received(id, type) {
-    const m = ctx().chat[Number(id)];
-    if (!m) return;
-    if (type !== 'first_message' || newGreeting) arrivals.set(m, { source: m.mes, type });
+let generation = null;
+const chatKey = () => ctx().chatId ?? ctx().getCurrentChatId?.() ?? ctx().chat;
+
+export function resetAutoQueue() {
+    for (const arrival of arrivals.values()) clearTimeout(arrival.timer);
+    arrivals.clear();
+    generation = null;
     newGreeting = false;
+}
+
+function generationStarted(type, options, dryRun) {
+    if (dryRun || ['quiet', 'impersonate'].includes(type)) return;
+    const chat = ctx().chat;
+    generation = { key: chatKey(), length: chat.length, last: chat.at(-1)?.mes, type, received: false };
+}
+
+function generationEnded() {
+    const run = generation;
+    generation = null;
+    if (!run || run.received || run.key !== chatKey()) return;
+    const chat = ctx().chat, m = chat.at(-1);
+    if (!m || m.is_user || m.is_system || chat.length < run.length) return;
+    if (chat.length === run.length && m.mes === run.last) return;
+    // Streaming can end just before MESSAGE_RECEIVED, or omit it entirely.
+    received(chat.length - 1, run.type);
+}
+
+function received(id, type) {
+    id = Number(id);
+    const m = ctx().chat[id];
+    if (!m) return;
+    const greeting = newGreeting;
+    newGreeting = false;
+    if (type === 'first_message' && !greeting) return;
+    if (generation && !m.is_user && !m.is_system) generation.received = true;
+    clearTimeout(arrivals.get(id)?.timer);
+    arrivals.delete(id);
+    if (!wantsAuto(m, type) && !isStale(m)) return;
+    const arrival = { key: chatKey(), type, user: !!m.is_user };
+    arrivals.set(id, arrival);
+    // Some hosts render first, or skip a second render after streaming.
+    arrival.timer = setTimeout(() => consumeArrival(id), 200);
 }
 
 function onRendered(id, type) {
     id = Number(id);
-    const m = ctx().chat[id];
     decorate(id);
-    if (!m) return;
-    const arrival = arrivals.get(m);
-    arrivals.delete(m);
-    if (!arrival || arrival.source !== m.mes) return;
+    consumeArrival(id, type);
+}
+
+function consumeArrival(id, type) {
+    const arrival = arrivals.get(id);
+    if (!arrival) return;
+    arrivals.delete(id);
+    clearTimeout(arrival.timer);
+    const m = ctx().chat[id];
+    if (!m || arrival.key !== chatKey() || arrival.user !== !!m.is_user || m.is_system) return;
     type = arrival.type ?? type;
     if (jobs.get(id)?.source === m.mes) return;     // duplicate render while the first request is in flight
     if (isOurs(m) || isForeign(m)) return;          // never touch an existing translation
@@ -1144,6 +1186,9 @@ export function registerChat() {
     window.addEventListener('resize', closeFloating);
 
     if (E.CHAT_CREATED) eventSource.on(E.CHAT_CREATED, () => { newGreeting = true; });
+    if (E.GENERATION_STARTED) eventSource.on(E.GENERATION_STARTED, generationStarted);
+    if (E.GENERATION_ENDED) eventSource.on(E.GENERATION_ENDED, generationEnded);
+    if (E.MESSAGE_DELETED) eventSource.on(E.MESSAGE_DELETED, resetAutoQueue);
     if (E.MESSAGE_RECEIVED) eventSource.on(E.MESSAGE_RECEIVED, received);
     if (E.MESSAGE_SENT) eventSource.on(E.MESSAGE_SENT, id => received(id, 'user'));
     eventSource.on(E.CHARACTER_MESSAGE_RENDERED, onRendered);
@@ -1156,8 +1201,7 @@ export function registerChat() {
     eventSource.on(E.MORE_MESSAGES_LOADED, () => decorateAll());
     eventSource.on(E.CHAT_CHANGED, () => {
         document.querySelectorAll('#chat .mes.pz-orig-view').forEach(clearOriginal);
-        arrivals = new WeakMap();
-        newGreeting = false;
+        resetAutoQueue();
         cancelAll('chat-changed');
         closeFloating();
         setTimeout(decorateAll, 0);
