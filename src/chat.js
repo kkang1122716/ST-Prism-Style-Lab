@@ -40,18 +40,26 @@ export function decorate(id, node = null) {
     const last = decorations.get(box);
     if (last?.first === box.firstChild && last.message === p && last.pairDialogue === pairDialogue
         && last.notePlace === notePlace && last.display === m.extra.display_text) return;
-    showDialogueSources(box, m, pairDialogue);
+    // Share segmentation between speech and both length checks, only if needed.
+    let parsed;
+    const read = () => {
+        if (!parsed) {
+            const seg = segmentize(m.mes);
+            parsed = { seg, now: currentBodies(m, seg) };
+        }
+        return parsed;
+    };
+    showDialogueSources(box, m, pairDialogue, read);
     if (notePlace !== 'line') gatherFootnotes(box);
     decorations.set(box, { first: box.firstChild, message: p, pairDialogue, notePlace, display: m.extra.display_text });
-    markLength(m, p?.s, box, 'pz-short', '원문보다 많이 짧아요. 빠진 내용이 있는지 비교해 보세요.');
-    markLength(m, p?.long, box, 'pz-expanded', '번역이 유난히 길어요. 원문에 없는 묘사가 생겼는지 비교해 보세요.');
+    markLength(read, p?.s, box, 'pz-short', '원문보다 많이 짧아요. 빠진 내용이 있는지 비교해 보세요.');
+    markLength(read, p?.long, box, 'pz-expanded', '번역이 유난히 길어요. 원문에 없는 묘사가 생겼는지 비교해 보세요.');
 }
 
-function markLength(m, indices, box, className, title) {
+function markLength(read, indices, box, className, title) {
     const flagged = (indices || []).filter(Number.isInteger);
     if (!box || !flagged.length || box.querySelector('.' + className)) return;
-    const seg = segmentize(m.mes);
-    const now = currentBodies(m, seg);
+    const { seg, now } = read();
     const keys = flagged.filter(k => seg.slots[k]).map(k => slotKeys(seg, now, k)).filter(x => x.a || x.b);
     if (!keys.length) return;
     for (const block of leafBlocks(box)) {
@@ -62,28 +70,70 @@ function markLength(m, indices, box, className, title) {
     }
 }
 
-/**
- * Draw the Prism parts of every message on screen. The newest messages (the ones in view
- * when a chat opens) are done at once and the rest a few at a time, so a long chat opens
- * without waiting for Prism. A later call takes over from an unfinished one.
- */
+// A host render can precede CHAT_CHANGED. Use the same queue for history
+// events and bulk loads, but leave fresh translations and edits synchronous.
 let drawRun = 0;
-export function decorateAll() {
-    const run = ++drawRun;
-    const els = [...document.querySelectorAll('#chat .mes')].reverse();
-    const step = (from, count) => {
+let pending;
+function stopDrawing() {
+    drawRun++;
+    pending?.disconnect();
+    pending = null;
+}
+
+function drawBatch(els, run) {
+    let i = 0;
+    const step = () => {
         if (run !== drawRun) return;
-        const end = Math.min(els.length, from + count);
         const deadline = performance.now() + 5;
-        let i = from;
-        for (; i < end; i++) {
-            if (i > from && performance.now() >= deadline) break;
-            const e = els[i];
-            if (e.isConnected) decorate(Number(e.getAttribute('mesid')), e);
-        }
-        if (i < els.length) setTimeout(() => step(i, 30), 0);
+        do {
+            const e = els[i++];
+            if (e?.isConnected && !e.querySelector('.edit_textarea')) decorate(Number(e.getAttribute('mesid')), e);
+        } while (i < els.length && performance.now() < deadline);
+        if (i < els.length) setTimeout(step, 0);
     };
-    step(0, 10);
+    if (els.length) step();
+}
+
+function historyObserver(chat) {
+    if (!chat || !S().pairDialogue || typeof IntersectionObserver !== 'function') return null;
+    if (!pending) {
+        const run = drawRun;
+        pending = new IntersectionObserver((entries, observer) => {
+            if (run !== drawRun) return;
+            const ready = [];
+            for (const { target, isIntersecting } of entries) {
+                if (!isIntersecting) continue;
+                observer.unobserve(target);
+                ready.push(target);
+            }
+            drawBatch(ready, run);
+        }, { root: chat, rootMargin: '900px 0px' });
+    }
+    return pending;
+}
+
+export function decorateAll() {
+    stopDrawing();
+    const els = [...document.querySelectorAll('#chat .mes[mesid]')].reverse();
+    if (!els.length) return;
+    const chat = document.getElementById('chat');
+    const observer = historyObserver(chat);
+    if (!observer) return drawBatch(els, drawRun);
+    // Read geometry before any writes. Pair the visible messages before the
+    // next paint, then prefetch neighbours as the reader scrolls.
+    const bounds = chat.getBoundingClientRect();
+    const bottom = chat.scrollHeight > chat.clientHeight && chat.scrollHeight - chat.clientHeight - chat.scrollTop <= 2;
+    const visible = [];
+    let above = false;
+    for (const e of els) {
+        if (above) { observer.observe(e); continue; }
+        const rect = e.getBoundingClientRect();
+        if (rect.height && rect.bottom < bounds.top) above = true;
+        if (rect.height && rect.bottom >= bounds.top && rect.top <= bounds.bottom) visible.push(e);
+        else observer.observe(e);
+    }
+    drawBatch(visible, drawRun);
+    if (bottom && visible.length) chat.scrollTop = chat.scrollHeight;
 }
 // Redraw only affected, mounted messages, newest first. Yield between frames
 // and abandon stale work if a room changes or a new translation arrives.
@@ -428,11 +478,15 @@ function quotes(text) {
 
 export function dialoguePairs(slot, translated) {
     if (slot.status || !translated || slot.body === translated) return [];
-    const source = quotes(plain(slot.body));
-    const target = quotes(plain(withoutNotes(translated)));
+    if (!/["“「『«]/.test(slot.body)) return [];
+    const original = plain(slot.body);
+    const source = quotes(original);
+    if (!source.length) return [];
+    const shown = plain(withoutNotes(translated));
+    const target = quotes(shown);
     // A translator can drop both delimiters on a standalone line.
-    if (source.length === 1 && !target.length && plain(slot.body) === source[0][0]) {
-        return [{ source: source[0][0], target: plain(withoutNotes(translated)) }];
+    if (source.length === 1 && !target.length && original === source[0][0]) {
+        return [{ source: source[0][0], target: shown }];
     }
     if (source.length !== target.length) return [];
     return source.map((m, i) => ({ source: m[0], target: target[i][0] }));
@@ -477,14 +531,15 @@ function visibleDialogue(block) {
 
 // Replace only the visible delimiters. Keep markup, playback buttons and
 // the saved translation intact, including when a paragraph is swapped back.
+function marker(value, original = '') {
+    const el = document.createElement('span');
+    el.className = 'pz-paren';
+    el.dataset.original = original;
+    el.textContent = value;
+    return el;
+}
+
 function bracket(hit, anchor) {
-    const marker = (value, original = '') => {
-        const el = document.createElement('span');
-        el.className = 'pz-paren';
-        el.dataset.original = original;
-        el.textContent = value;
-        return el;
-    };
     function replace(node, offset, value) {
         const tail = node.splitText(offset);
         tail.splitText(1);
@@ -524,7 +579,7 @@ function bracket(hit, anchor) {
 
 // Match the translated speech itself, independent of surrounding labels and
 // narration. Repeated translations must have the same number of visible copies.
-export function showDialogueSources(box, m, enabled) {
+export function showDialogueSources(box, m, enabled, read) {
     if (!box) return;
     if (!enabled) {
         if (!box.querySelector('.pz-dialogue-source, .pz-paren')) return;
@@ -536,8 +591,9 @@ export function showDialogueSources(box, m, enabled) {
         });
         return;
     }
-    if (box.querySelector('.pz-dialogue-source')) return;
-    const seg = segmentize(m.mes), now = currentBodies(m, seg);
+    if (!/["“「『«]/.test(m.mes) || box.querySelector('.pz-dialogue-source')) return;
+    const seg = read ? read().seg : segmentize(m.mes);
+    const now = read ? read().now : currentBodies(m, seg);
     const groups = new Map();
     for (const [k, slot] of seg.slots.entries()) {
         for (const pair of dialoguePairs(slot, now[k])) {
@@ -552,6 +608,8 @@ export function showDialogueSources(box, m, enabled) {
     const ordered = [];
     for (const block of blocks.length ? blocks : [box]) {
         if (swapped.has(block) || block.closest('.pz-orig, pre, code, textarea')) continue;
+        const single = block.childNodes.length === 1 && block.firstChild.nodeType === 3;
+        if (single && !/["“「『«]/.test(block.firstChild.data) && !groups.has(dialogueKey(block.firstChild.data))) continue;
         const hits = visibleDialogue(block);
         if (!hits.length) {
             // No q element or delimiters. Require an exact standalone slot,
@@ -580,7 +638,12 @@ export function showDialogueSources(box, m, enabled) {
         label.className = 'pz-dialogue-source';
         if (/[|｜]\s*$/.test(anchor.previousSibling?.textContent || '')) label.classList.add('pz-after-speaker');
         label.textContent = source;
-        bracket(hit, anchor).before(label);
+        // A standalone quotation needs one insertion, not four splits and
+        // individual replacements. Keep rich/inline speech on the general path.
+        if (hit.end === anchor && !hit.offset && hit.stop === anchor.length - 1) {
+            const text = anchor.data;
+            anchor.replaceWith(label, marker('(', text[0]), text.slice(1, -1), marker(')', text.at(-1)));
+        } else bracket(hit, anchor).before(label);
     }
 }
 
@@ -1245,7 +1308,13 @@ function received(id, type) {
 
 function onRendered(id, type) {
     id = Number(id);
-    decorate(id);
+    const chat = ctx().chat;
+    const history = !arrivals.has(id) && id < chat.length - 1 && isOurs(chat[id]);
+    const observer = history && historyObserver(document.getElementById?.('chat'));
+    if (observer) {
+        const node = mesEl(id)[0];
+        if (node) observer.observe(node);
+    } else decorate(id);
     consumeArrival(id, type);
 }
 
@@ -1324,11 +1393,15 @@ export function registerChat() {
     });
     eventSource.on(E.MORE_MESSAGES_LOADED, () => decorateAll());
     eventSource.on(E.CHAT_CHANGED, () => {
+        stopDrawing();
         document.querySelectorAll('#chat .mes.pz-orig-view').forEach(clearOriginal);
         resetAutoQueue();
         cancelAll('chat-changed');
         closeFloating();
-        setTimeout(decorateAll, 0);
+        const run = drawRun;
+        const draw = () => { if (run === drawRun) decorateAll(); };
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(draw);
+        else setTimeout(draw, 0);
     });
     decorateAll();
 }
