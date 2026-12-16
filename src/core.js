@@ -55,6 +55,8 @@ export const DEFAULTS = Object.freeze({
     btnPlace: 'menu',           // menu | bar
     btns: { tr: true, redo: true, versions: true, edit: true },
     inputButton: true,
+    settingsButton: false,
+    launcher: { collect: false, style: false, prompt: false, model: false, store: false },
     // model
     apiMode: 'main',
     profileId: '',
@@ -72,7 +74,7 @@ export const DEFAULTS = Object.freeze({
     useBook: true,
     learnEdits: true,           // lines fixed in the editor are kept and sent as examples of preferred wording
     scanProxy: { provider: 'openai', url: '', key: '', model: '', temperature: 0.4 },
-    scan: { modelMode: 'same', profileId: '', chunkSize: 8000, voiceDepth: 'balanced', chat: true, chatCount: 20, persona: false, card: false, world: false, worldBooks: [], worldMode: 'all', worldPicked: {} },
+    scan: { kind: 'both', modelMode: 'same', profileId: '', chunkSize: 8000, voiceDepth: 'balanced', chat: true, chatCount: 20, persona: false, card: false, world: false, worldBooks: [], worldMode: 'all', worldPicked: {} },
     books: {},
     // storage
     keepVersions: 3,

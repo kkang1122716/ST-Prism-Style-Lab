@@ -53,6 +53,7 @@ const shortcuts = [
     ['style', '문체·말투 관리', 'style'],
     ['model', '모델 연결', 'model'],
 ];
+const QUICK_LINKS = { collect: '말투·용어 수집', style: '문체·말투 관리', prompt: '지침', model: '모델 연결', store: '저장' };
 const fontPicker = (key, label, min, max, initial) => `
     <label class="pz-field"><span>${label}</span>
     <select class="text_pole" data-k="${key}" data-type="number">
@@ -152,7 +153,11 @@ function html() {
           <textarea class="text_pole" rows="2" data-k="readerNotes" placeholder="예: 대사는 반말 유지, 효과음은 한국식으로"></textarea></label>
       `) + BOOK)}
 
-      ${pane('view', sec('type', 'fa-text-height', '글자 크기', `
+      ${pane('view', sec('launcher', 'fa-star', 'Prism 바로가기', `
+        ${tog('settingsButton', '채팅 입력창 옆에 설정 버튼 표시', '마법봉 메뉴에서도 언제든 설정을 열 수 있어요.')}
+        <div class="pz-sub">확장 탭에 추가할 메뉴</div>
+        <div class="pz-launch-options">${Object.entries(QUICK_LINKS).map(([key, title]) => tog('launcher.' + key, title)).join('')}</div>
+      `) + sec('type', 'fa-text-height', '글자 크기', `
         <div class="pz-grid2">
           ${fontPicker('uiFontSize', '본문', 12, 20, 14)}
           ${fontPicker('uiCaptionSize', '설명', 11, 18, 13)}
@@ -316,7 +321,8 @@ function syncForm() {
 function derived() {
     const s = S();
     $('#pz_settings [data-show]').each(function () { $(this).toggle(this.dataset.show === s.apiMode); });
-    $('#pz_launch_enabled').prop('checked', s.enabled);
+    $('#pz_launch_chat').toggle(!!s.settingsButton);
+    for (const key of Object.keys(QUICK_LINKS)) $(`#pz_launcher [data-quick="${key}"]`).toggle(!!s.launcher[key]);
     const owner = bookOwner();
     $('#pz_chat_name').text(owner?.name || '번역 설정');
     $('#pz_input_btn').toggle(!!(s.enabled && s.inputButton));
@@ -480,27 +486,26 @@ function refreshBookCount() {
 
 export function mountSettings() {
     $('#extensions_settings2').append(`<div id="pz_launcher">
-        <label class="pz-tog"><span class="pz-tog-text pz-brand">${LOGO} Prism 스타일 실험실</span>
-        <input type="checkbox" id="pz_launch_enabled"><i class="pz-tog-ui"></i></label>
-        <button type="button" class="menu_button pz-wide" id="pz_launch">Prism 설정 열기</button>
+        <button type="button" class="menu_button pz-wide" id="pz_launch">${LOGO} Prism 설정 열기</button>
+        ${Object.entries(QUICK_LINKS).map(([key, title]) => `<button type="button" class="menu_button" data-quick="${key}">${title}</button>`).join('')}
     </div>`);
+    $('#extensionsMenu').append(`<div id="pz_wand" class="list-group-item flex-container flexGap5 interactable" role="button" tabindex="0"><div class="extensionsMenuExtensionButton">${LOGO}</div><span>Prism 설정 열기</span></div>`);
     $('#leftSendForm').append('<div id="pz_launch_chat" class="interactable" role="button" tabindex="0" title="Prism 설정 열기" aria-label="Prism 설정 열기">' + LOGO + '</div>');
     $('body').append(html());
     const panel = document.getElementById('pz_settings');
-    $('#pz_launch, #pz_launch_chat').on('click', () => {
+    $('#pz_launch, #pz_launch_chat, #pz_wand, #pz_launcher [data-quick]').on('click', function () {
         if (panel.open) return;
         syncForm();
         syncChatAuto();
-        showTab('home');
+        const page = this.dataset.quick;
+        if (page === 'collect') return openBook(refreshPanel, 'scan');
+        showTab(page || 'home');
         panel.showModal();
     });
-    $('#pz_launch_chat').on('keydown', e => {
+    $('#pz_launch_chat, #pz_wand').on('keydown', e => {
         if (['Enter', ' '].includes(e.key)) { e.preventDefault(); e.currentTarget.click(); }
     });
     $('#pz_close').on('click', () => panel.close());
-    $('#pz_launch_enabled').on('change', function () {
-        $('#pz_settings [data-k="enabled"]').prop('checked', this.checked).trigger('change');
-    });
     showTab('home');
     syncForm();
     promptToCurrent();
