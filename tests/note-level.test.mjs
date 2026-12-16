@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import { S, translateSlots } from '../src/core.js';
+import { noteRules, NOTES_RULES } from '../lib/prompt.js';
+import { supplementTimeNotes, withoutNotes } from '../lib/notes.js';
+
+const prompts = [], cache = new Map();
+const ctx = {
+    chat: [], extensionSettings: {},
+    generateRaw: async ({prompt}) => {
+        prompts.push(prompt[0].content);
+        return '축시에 일각을 기다렸다.\n축시에 다시 왔다.';
+    },
+};
+globalThis.SillyTavern = { getContext: () => ctx, libs: { localforage: { createInstance: () => ({
+    getItem: async key => cache.get(key), setItem: async (key, value) => cache.set(key, value),
+}) } } };
+const s = Object.assign(S(), {apiMode:'main', cacheOn:true});
+const source = '丑时等了一刻钟。\n丑時又來了。';
+const run = async () => (await translateSlots(source, {from:'Chinese (Simplified)', to:'Korean', nuance:3})).out;
+assert.equal(s.noteLevel, 'normal');
+assert.equal(noteRules('normal', 'Korean'), NOTES_RULES);
+assert.doesNotMatch(noteRules('thorough', 'Japanese'), /한자어|축시/);
+const normal = await run();
+assert.doesNotMatch(normal.join(''), /<sup>/);
+s.noteLevel = 'detailed';
+const detailed = await run();
+assert.match(prompts.at(-1), /축시·일각/);
+assert.match(detailed[0], /오전 1시.*15분/);
+assert.doesNotMatch(detailed[1], /<sup>/);
+assert.deepEqual(detailed.map(withoutNotes), normal);
+s.noteLevel = 'thorough';
+const thorough = await run();
+assert.match(prompts.at(-1), /낯선 한자어/);
+assert.match(thorough[1], /오전 1시/);
+assert.deepEqual(await run(), thorough);
+assert.equal(prompts.length, 3);
+s.notes = false;
+assert.deepEqual(await run(), normal);
+assert.doesNotMatch(prompts.at(-1), /Translator's notes/);
+assert.equal(prompts.length, 4);
+assert.deepEqual(supplementTimeNotes(['一刻'], ['일각'], true), ['일각']);
+const existing = '축시<sup>[1]</sup>다.<br><small>[1] 모델의 설명</small>';
+assert.deepEqual(supplementTimeNotes(['丑时'], [existing], true), [existing]);
+assert.deepEqual(supplementTimeNotes(['丑时'], ['<v n="축시">안녕</v>'], true), ['<v n="축시">안녕</v>']);

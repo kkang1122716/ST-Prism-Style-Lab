@@ -4,7 +4,7 @@ import { renderStyles } from './styles.js';
 import { currentStyle, passageBodies, translationTargets, requestGroups, storyLangOf } from './core.js';
 // Settings panel and the prompt preview. The voice & glossary manager is in book.js.
 
-import { LANGS, LANG_LABEL, PROMPT_VARS, lintPrompt, formatRules, NOTES_RULES, CLASSIC_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
+import { LANGS, LANG_LABEL, PROMPT_VARS, lintPrompt, formatRules, noteRules, CLASSIC_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
 import { tidy } from '../lib/segment.js';
 import { callModel, listProfiles } from '../lib/api.js';
 import { cacheCount, cacheClear } from '../lib/cache.js';
@@ -22,6 +22,16 @@ const tog = (key, title, sub = '') => `
     <input type="checkbox" data-k="${key}"><i class="pz-tog-ui" aria-hidden="true"></i></label>`;
 const seg = (key, name, items) => `<div class="pz-seg">${items.map(([v, label, icon]) => `
     <label><input type="radio" name="${name}" value="${v}" data-k="${key}"><span>${icon ? `<i class="fa-solid ${icon}"></i>` : ''}${label}</span></label>`).join('')}</div>`;
+const noteLevels = {
+    normal: ['보통', '찾아봐야 할 낯선 말에만 달아요.'],
+    detailed: ['자세히', '축시·일각 같은 옛 단위와 직함도 처음 나올 때 설명해요.'],
+    thorough: ['매우 자세히', '낯선 한자어와 고사성어도 나올 때마다 설명해요. 출력 토큰이 늘 수 있어요.'],
+};
+const notePicker = id => `<div class="pz-note-picker">
+    <div class="pz-sub">역주 상세도</div>
+    ${seg('noteLevel', id, Object.entries(noteLevels).map(([k, [label]]) => [k, label]))}
+    <div class="pz-note" data-note-help></div>
+</div>`;
 const sec = (id, icon, title, body) => `
     <section class="pz-sec" data-card="${id}">
       <h4 class="pz-sec-h"><i class="fa-solid ${icon}" aria-hidden="true"></i><span>${title}</span><small data-sum="${id}"></small></h4>
@@ -121,6 +131,7 @@ function html() {
           <div id="pz_styles"></div>
           ${tog('pairDialogue', '대사만 원문 병기')}
           ${tog('notes', '역주 달기')}
+          ${notePicker('pz_notes_home')}
         </div>
         </div>
         <div class="pz-stack">
@@ -146,6 +157,7 @@ function html() {
         ${tog('contextOn', '앞 번역 참고하기', '앞 메시지들의 원문·번역을 함께 보내 말투·호칭을 일관되게 유지해요')}
         <label class="pz-field pz-inline-field"><span>참고할 메시지 수</span><input class="text_pole" type="number" min="1" max="10" data-k="contextCount" data-type="number"></label>
         ${tog('notes', '역주 달기', '낯선 용어·말장난·고사·옛 직함이나 복식처럼 찾아봐야 알 말에 붙여요. 화면에만 보이고 대화 모델에는 가지 않아요')}
+        ${notePicker('pz_notes_style')}
         ${tog('polish', '다듬기 단계 <em class="pz-exp">실험</em>', '원문과 초벌을 다시 보내 주어가 뒤바뀌거나 어감·호칭이 달라진 곳과 어색한 표현을 고쳐요. 추가 요청으로 시간과 비용이 더 들어요. 번역본 모아보기에서 초벌과 비교할 수 있어요')}
         ${tog('classicRead', '고전 구절은 한자음으로', '修身齊家治國平天下 같은 성어·경구·시구를 풀어 쓰지 않고 “수신제가치국평천하”처럼 읽어 주고, 뜻은 역주로 달아요(역주가 꺼져 있으면 괄호로)')}
         <div class="pz-sub">역주 위치</div>
@@ -271,8 +283,8 @@ function html() {
           </ol>
           <div class="pz-sub">역할과 최우선 원칙 (고정)</div><pre class="pz-fixed-text">${esc(rolePriorities)}</pre>
           <div class="pz-sub">작업 규칙 (고정)</div><pre class="pz-fixed-text" id="pz_task_rules"></pre>
-          <div class="pz-sub">출력 형식 규칙 (고정)</div><pre class="pz-fixed-text">${esc(formatRules(true))}</pre>
-          <div class="pz-sub">역주 규칙 (역주 달기를 켰을 때)</div><pre class="pz-fixed-text">${esc(NOTES_RULES)}</pre>
+          <div class="pz-sub">출력 형식 규칙 (고정)</div><pre class="pz-fixed-text" id="pz_output_rules"></pre>
+          <div class="pz-sub">역주 규칙 (역주 달기를 켰을 때)</div><pre class="pz-fixed-text" id="pz_notes_rules"></pre>
           <div class="pz-sub">고전 구절 규칙 (켰을 때)</div><pre class="pz-fixed-text">${esc(CLASSIC_RULES)}</pre>
           <div class="pz-sub">원문이 가는 모양</div><pre class="pz-fixed-text">${esc(buildUser('[#1] (첫 문단)\n[#2] (둘째 문단)', '(캐릭터 이름)'))}</pre>
           <div class="pz-note">출력 형식 규칙 때문에 모델은 번호 붙은 줄만 돌려줘야 해요. 그래서 원문 각 줄의 원문 보기·문단 재번역·번역본 비교가 가능해요. 줄을 더하거나 합치는 지시(요약, 해설, “확인 필요” 목록)는 이 규칙과 부딪혀요. 역주는 Prism이 [^1] 표시로 따로 받아서 문단 아래에 붙여요.</div>
@@ -324,6 +336,12 @@ function syncForm() {
 
 function derived() {
     const s = S();
+    const level = noteLevels[s.noteLevel] || noteLevels.normal;
+    $('#pz_settings .pz-note-picker').toggle(s.notes !== false);
+    $('#pz_settings [data-k=noteLevel]').each(function () { this.checked = this.value === s.noteLevel; });
+    $('#pz_settings [data-note-help]').text(level[1] + ' 새 번역부터 적용돼요.');
+    $('#pz_notes_rules').text(s.notes === false ? '역주 꺼짐' : noteRules(s.noteLevel, s.viewLang));
+    $('#pz_output_rules').text(formatRules(s.notes !== false, s.wholeText));
     $('#pz_settings [data-show]').each(function () { $(this).toggle(this.dataset.show === s.apiMode); });
     $('#pz_launch_chat').toggle(!!s.settingsButton);
     for (const key of Object.keys(QUICK_LINKS)) $(`#pz_launcher [data-quick="${key}"]`).toggle(!!s.launcher[key]);
@@ -349,7 +367,7 @@ function derived() {
         auto: `이 채팅방 · ${autoOn() ? '자동' : '수동'}`,
         lang: `${story} → ${view} · ${autoOn() ? '자동' : '수동'}${chatAuto() !== null ? ' (이 채팅방)' : ''}`,
         theme: `${THEMES[s.uiTheme] || THEMES.glass} · ${MODES[s.uiMode] || MODES.auto}`,
-        style: `${recipe}${s.contextOn ? ` · 앞 ${s.contextCount}개 참고` : ''}${s.notes !== false ? ' · 역주' : ''}`,
+        style: `${recipe}${s.contextOn ? ` · 앞 ${s.contextCount}개 참고` : ''}${s.notes !== false ? ' · 역주 ' + level[0] : ''}`,
         read: s.tapOriginal ? { below: '아래에 펼치기', bubble: '말풍선', replace: '문단 바꾸기' }[s.origMode] : '문단 탭 꺼짐',
         buttons: s.btnPlace === 'bar' ? '바로 보이게' : '… 메뉴 안',
         method: s.wholeText ? '기본 방식 · 전체 번역' : '기본 방식 · 줄 번호 번역',

@@ -17,7 +17,7 @@ import { characterGuidance, buildSystem, buildUser, presetMessages, promptFor, s
 import { callModel, cancelledError } from '../lib/api.js';
 import { isInLanguage, detectLanguage, sameLanguage } from '../lib/lang.js';
 import { cacheGet, cacheSetMany } from '../lib/cache.js';
-import { extractNotes, attachNotes, stripMarks, textWithoutNotes, toMarked } from '../lib/notes.js';
+import { supplementTimeNotes, extractNotes, attachNotes, stripMarks, textWithoutNotes, toMarked } from '../lib/notes.js';
 import { expandedLines, shortLines, sameSize } from '../lib/check.js';
 
 export const MODULE = 'prism_style_lab';
@@ -40,6 +40,7 @@ export const DEFAULTS = Object.freeze({
     keepWords: '',
     readerNotes: '',
     scanPrompt: '',
+    noteLevel: 'normal',
     notes: true,                // translator's notes (역주) under the lines that need them
     notePlace: 'end',           // 'end': numbered across the message and listed at its end; 'line': under each line
     classicRead: true,          // classical idioms and verses: read aloud in hanja sound, meaning in a note
@@ -326,7 +327,7 @@ export function dropTranslation(m) {
  * mentions, the character voices, words to keep and reader requests. Part of the cache key,
  * so editing the book or those fields is not hidden by cached lines.
  */
-function cacheKeyFor(from, to, nuance, notes, speaker) {
+function cacheKeyFor(from, to, nuance, notes, speaker, noteLevel) {
     // Freeze the chat-specific inputs once, before any background writes.
     const s = S();
     const b = s.useBook !== false ? getBook() : null;
@@ -335,7 +336,7 @@ function cacheKeyFor(from, to, nuance, notes, speaker) {
     const voices = (b?.voices || []).filter(v => v.name).map(v => `${v.name}:${v.aliases || ''}:${v.style || ''}:${v.words || ''}`).join('\n');
     const keep = splitWords(s.keepWords);
     const reader = String(s.readerNotes || '').trim(), setting = String(b?.setting || '').trim();
-    const prefix = `${hash(taskRules(to, from))}|${hash(speaker)}|${from}|${to}|${nuance?.key ?? hash(resolveStyle(s, nuance).text)}|${notes ? 'n' : ''}${s.classicRead ? 'c' : ''}|${hash(promptFor(s, to, from))}`;
+    const prefix = `${hash(taskRules(to, from))}|${hash(speaker)}|${from}|${to}|${nuance?.key ?? hash(resolveStyle(s, nuance).text)}|${notes ? ({ detailed: 'nd', thorough: 'nt' }[noteLevel] || 'n') : ''}${s.classicRead ? 'c' : ''}|${hash(promptFor(s, to, from))}`;
     return body => {
         const low = String(body).toLowerCase();
         const matches = terms.filter(t => low.includes(t.source)).map(t => t.pair);
@@ -350,10 +351,10 @@ function cacheKeyFor(from, to, nuance, notes, speaker) {
 /** Translator's notes are on unless turned off in settings. */
 export const notesOn = () => S().notes !== false;
 
-export async function rememberBodies(from, to, nuance, sources, bodies, { notes = notesOn(), speaker } = {}) {
+export async function rememberBodies(from, to, nuance, sources, bodies, { notes = notesOn(), speaker, noteLevel = S().noteLevel } = {}) {
     const s = S();
     if (!s.cacheOn || !sources.length) return;
-    const keyFor = cacheKeyFor(from, to, nuance, notes, speaker);
+    const keyFor = cacheKeyFor(from, to, nuance, notes, speaker, noteLevel);
     const entries = new Map();
     for (let k = 0; k < sources.length; k++) {
         if (bodies[k] && bodies[k] !== sources[k]) entries.set(keyFor(sources[k]), bodies[k]);
@@ -388,11 +389,11 @@ function contextFor(id) {
  * The exact messages sent to the model for one batch.
  * @returns {{role:string, content:string}[]}
  */
-export function buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies, passage = false, notes = notesOn() }) {
+export function buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies, passage = false, notes = notesOn(), noteLevel = S().noteLevel }) {
     const s = S();
     const system = buildSystem({
         settings: s, sourceLang: from, targetLang: to, nuance, book: getBook(), text: source, speaker,
-        context: contextFor(mesId), notes, passage,
+        context: contextFor(mesId), notes, passage, noteLevel,
     });
     const msgs = s.promptMode === 'preset' ? presetMessages(ctx()) : [];
     msgs.push({ role: 'system', content: system });
@@ -499,15 +500,17 @@ export function requestGroups(bodies, targets, passage = S().wholeText) {
  * @param {boolean} [o.notes] ask for translator's notes (default: the setting)
  * @returns {Promise<{ seg, out: (string|null)[], sent: number, same: number, missing: number }>}
  */
-export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, wholeText = S().wholeText, fresh = false, notes = notesOn() } = {}) {
+export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, wholeText = S().wholeText, fresh = false, notes = notesOn(), noteLevel = S().noteLevel } = {}) {
     const s = S();
     const { seg, bodies, same, targets: eligible } = translationTargets(source, to, only);
     const out = new Array(bodies.length).fill(null);
+    const supplement = values => notes && to === 'Korean' && ['detailed', 'thorough'].includes(noteLevel)
+        ? supplementTimeNotes(bodies, values, noteLevel === 'thorough') : values;
     const passage = wholeText && !only;
     let method = only ? 'paragraph' : passage ? 'whole' : 'numbered';
     // Two identical lines can have different speakers or meanings within one passage.
     const passageKey = passage && s.cacheOn && eligible.length
-        ? cacheKeyFor(from, to, nuance, notes, speaker)('passage-v1:' + hash(JSON.stringify([eligible, contextFor(mesId)])) + ':' + source)
+        ? cacheKeyFor(from, to, nuance, notes, speaker, noteLevel)('passage-v1:' + hash(JSON.stringify([eligible, contextFor(mesId)])) + ':' + source)
         : null;
     let targets = eligible;
     if (passageKey && !fresh) {
@@ -519,13 +522,13 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
                 if (Array.isArray(values) && values.length === bodies.length &&
                     eligible.every(k => typeof values[k] === 'string' && statusBody(seg.slots[k], values[k]))) {
                     onStep?.(0, 0);
-                    return { seg, method: record.method || 'legacy', out: values, sent: 0, same, missing: 0 };
+                    return { seg, method: record.method || 'legacy', out: supplement(values), sent: 0, same, missing: 0 };
                 }
             } catch { /* A malformed entry is a cache miss. */ }
         }
     } else if (!passage && s.cacheOn && !fresh) {
         const left = [];
-        const keyFor = cacheKeyFor(from, to, nuance, notes, speaker);
+        const keyFor = cacheKeyFor(from, to, nuance, notes, speaker, noteLevel);
         for (const k of targets) {
             const hit = statusBody(seg.slots[k], await cacheGet(keyFor(bodies[k])));
             if (hit) out[k] = hit; else left.push(k);
@@ -541,7 +544,7 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
         if (signal?.aborted) throw cancelledError();
         const ask = async (list, whole = false) => {
             const sub = list.map(k => bodies[k]);
-            const raw = tidy(await callModel(s, buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies: whole ? passageBodies(seg, list) : sub, passage: whole, notes }), { signal, withPreset: s.promptMode === 'preset' }));
+            const raw = tidy(await callModel(s, buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies: whole ? passageBodies(seg, list) : sub, passage: whole, notes, noteLevel }), { signal, withPreset: s.promptMode === 'preset' }));
             // Note lines ("[^1] ...") come after the segments; take them out before reading the tags.
             const { text: reply, notes: noteMap } = extractNotes(raw);
             const map = parseNumbered(reply, sub.length);
@@ -578,9 +581,9 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
     if (passageKey && s.cacheOn && sent.every(k => out[k])) {
         await cacheSetMany(new Map([[passageKey, JSON.stringify({ values: out, method })]]), Number(s.cacheMax) || 3000);
     } else if (!passage) {
-        await rememberBodies(from, to, nuance, sent.map(k => bodies[k]), sent.map(k => out[k]), { notes, speaker });
+        await rememberBodies(from, to, nuance, sent.map(k => bodies[k]), sent.map(k => out[k]), { notes, speaker, noteLevel });
     }
-    return { seg, method, out, sent: sent.length, same, missing: sent.filter(k => !out[k]).length };
+    return { seg, method, out: supplement(out), sent: sent.length, same, missing: sent.filter(k => !out[k]).length };
 }
 
 /**
