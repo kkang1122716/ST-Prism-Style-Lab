@@ -582,10 +582,10 @@ async function polishSlots(seg, bodies, pick, { from, to, signal, style, speaker
 /**
  * Translate one chat message, or some of its paragraphs.
  * @param {number} id
- * @param {{ redo?: boolean, nuance?: number|string, quiet?: boolean, only?: number[] }} [opt]
+ * @param {{ redo?: boolean, nuance?: number|string, quiet?: boolean, automatic?: boolean, only?: number[] }} [opt]
  * @returns {Promise<boolean>}
  */
-export async function translateMessage(id, { redo = false, nuance, quiet = false, only } = {}) {
+export async function translateMessage(id, { redo = false, nuance, quiet = false, only, automatic = false } = {}) {
     id = Number(id);
     const c = ctx();
     const s = S();
@@ -624,7 +624,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
         storeTranslation(m, assemble(res.seg, merged), { n: 3, style, keepPrev: redo || (!!only && isOurs(m)), partial, kind: polish ? 'draft' : '' });
         if (polish) {
             // Show the draft at once, then polish it; the draft stays as an older version to compare.
-            hooks.onDraft?.(id);
+            hooks.onDraft?.(id, automatic);
             await saveChatSoon();
             const fixed = await polishSlots(res.seg, merged, res.out.map((x, k) => !!x && x !== res.seg.slots[k].body), {
                 from: storyLangOf(source), to: s.viewLang, signal: ctrl.signal, style: used, speaker: m.name,
@@ -634,7 +634,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
             if (!quiet && fixed) toastr.info(fixed.changed ? `${fixed.changed}개 문단을 다듬었어요. 번역본 모아보기에서 초벌과 비교할 수 있어요.` : '다듬을 곳이 없었어요.', 'Prism', { timeOut: 4000 });
             if (!fixed && !quiet) toastr.warning('다듬기 요청이 실패해서 초벌을 그대로 두었어요.', 'Prism');
         }
-        hooks.onDone?.(id);
+        hooks.onDone?.(id, automatic);
         await saveChatSoon();
         if (res.missing) toastr.warning(`${res.missing}개 문단은 번역 결과가 없어 원문을 그대로 두었어요.`, 'Prism');
         // Only lines translated in this run: an older mark was already shown.

@@ -174,6 +174,7 @@ function announceRendered(id, m, notify = false) {
     const type = m.is_user ? E?.USER_MESSAGE_RENDERED : E?.CHARACTER_MESSAGE_RENDERED;
     if (!eventSource?.emit || !type) return;
     const node = mesEl(id)[0];
+    if (!node) return;
     // Only card code needs a second render event. Broadcasting plain edits
     // causes other extensions to format the same message all over again.
     if (!notify && !node?.querySelector('.mes_text pre code, .mes_text iframe')) return;
@@ -182,6 +183,60 @@ function announceRendered(id, m, notify = false) {
         if (!node?.isConnected || ctx().chat[id] !== m || node.classList.contains('pz-orig-view') !== original) return;
         try { void eventSource.emit(type, id); } catch { /* another extension failed */ }
     }, 0);
+}
+
+// A late streaming/render listener can put the original back after the host
+// has displayed display_text. Guard only fresh automatic results, never history.
+const presentations = new Map();
+function presentResult(id, automatic, notify) {
+    presentations.get(id)?.stop();
+    const m = ctx().chat[id];
+    const node = mesEl(id)[0];
+    if (!automatic || !isOurs(m) || typeof MutationObserver !== 'function') {
+        rerender(id, notify);
+        return;
+    }
+    if (node?.matches('.pz-orig-view') || node?.querySelector('.edit_textarea')) return;
+    const source = m.mes, display = m.extra.display_text;
+    const before = node?.classList.contains('pz-ours') ? null : node?.querySelector('.mes_text')?.textContent;
+    rerender(id, notify);
+    if (display === source) return;
+
+    let observed, timer, restores = 0;
+    const observer = new MutationObserver(check);
+    function stop() {
+        clearTimeout(timer);
+        observer.disconnect();
+        presentations.delete(id);
+    }
+    function check() {
+        const el = mesEl(id)[0];
+        if (ctx().chat[id] !== m || m.mes !== source || m.extra?.display_text !== display ||
+            el?.classList.contains('pz-orig-view') || el?.querySelector('.edit_textarea')) return stop();
+        const box = el?.querySelector('.mes_text');
+        if (!box) return;
+        if (observed !== el) {
+            observer.disconnect();
+            observer.observe(el, { childList: true, subtree: true, characterData: true });
+            observed = el;
+        }
+        // Preserve paragraph previews and interactive content inserted by cards.
+        if (box.querySelector('.pz-orig, .pz-swapped, .pz-dialogue-source, iframe, textarea')) return;
+        const shown = box.textContent;
+        if (!shown || (shown !== before && dialogueKey(shown) !== dialogueKey(plain(source)))) return;
+        if (++restores > 2) return stop();
+        observer.disconnect();
+        // No render event here: the original listener may be the one that
+        // replaced the translation. Do not mutate the message or call the API.
+        const c = ctx();
+        box.innerHTML = c.messageFormatting(display, m.name, m.is_system, m.is_user, id, {}, false);
+        c.updateMessageBlock(id, m, { rerenderMessage: false });
+        decorate(id, el);
+        observer.observe(el, { childList: true, subtree: true, characterData: true });
+    }
+    presentations.set(id, { check, stop });
+    timer = setTimeout(stop, 3000);
+    check();
 }
 
 function setProgress(id, done, total) {
@@ -196,8 +251,8 @@ function setProgress(id, done, total) {
 
 hooks.onBusy = (id) => decorate(id);
 hooks.onProgress = setProgress;
-hooks.onDraft = (id) => rerender(id);
-hooks.onDone = (id) => rerender(id, true);
+hooks.onDraft = (id, automatic) => presentResult(id, automatic, false);
+hooks.onDone = (id, automatic) => presentResult(id, automatic, true);
 hooks.onIdle = (id) => { mesEl(id).find('.pz-progress').remove(); decorate(id); };
 
 /* ------------------------------------------------------------------ */
@@ -305,6 +360,7 @@ function clearOriginal(node) {
 }
 
 function toggleOriginal(id) {
+    presentations.get(id)?.stop();
     const c = ctx(), m = c.chat[id];
     const node = mesEl(id)[0];
     const text = node?.querySelector('.mes_text');
@@ -1266,6 +1322,7 @@ let generation = null;
 const chatKey = () => ctx().chatId ?? ctx().getCurrentChatId?.() ?? ctx().chat;
 
 export function resetAutoQueue() {
+    for (const view of presentations.values()) view.stop();
     for (const arrival of arrivals.values()) clearTimeout(arrival.timer);
     arrivals.clear();
     generation = null;
@@ -1308,6 +1365,7 @@ function received(id, type) {
 
 function onRendered(id, type) {
     id = Number(id);
+    presentations.get(id)?.check();
     const chat = ctx().chat;
     const history = !arrivals.has(id) && id < chat.length - 1 && isOurs(chat[id]);
     const observer = history && historyObserver(document.getElementById?.('chat'));
@@ -1332,12 +1390,12 @@ function consumeArrival(id, type) {
         if (!m.extra.display_text) { delete m.extra.prism; }
         else {
             // Never leave an old translation on screen next to a changed source (e.g. after "continue").
-            if (editRetranslate(m)) translateMessage(id, { quiet: true });
+            if (editRetranslate(m)) translateMessage(id, { quiet: true, automatic: true });
             else { dropTranslation(m); rerender(id); }
             return;
         }
     }
-    if (wantsAuto(m, type)) translateMessage(id, { quiet: true });
+    if (wantsAuto(m, type)) translateMessage(id, { quiet: true, automatic: true });
 }
 
 function onUpdated(id) {
@@ -1347,7 +1405,7 @@ function onUpdated(id) {
     const job = jobs.get(id);
     if (job && job.source !== m.mes) {               // edited while its translation was running
         if (isStale(m)) { dropTranslation(m); decorate(id); }
-        if (editRetranslate(m)) translateMessage(id, { quiet: true });
+        if (editRetranslate(m)) translateMessage(id, { quiet: true, automatic: true });
         else cancelMessage(id);
         return;
     }
@@ -1361,7 +1419,7 @@ function onUpdated(id) {
     if (!isStale(m)) { decorate(id); return; }      // untranslated, or another extension's
     dropTranslation(m);
     decorate(id); // MESSAGE_UPDATED follows the host rendering the edited source.
-    if (editRetranslate(m)) translateMessage(id, { quiet: true });
+    if (editRetranslate(m)) translateMessage(id, { quiet: true, automatic: true });
 }
 
 export function registerChat() {
@@ -1388,6 +1446,7 @@ export function registerChat() {
     eventSource.on(E.USER_MESSAGE_RENDERED, (id) => onRendered(id, 'user'));
     eventSource.on(E.MESSAGE_UPDATED, onUpdated);
     eventSource.on(E.MESSAGE_SWIPED, (id) => {
+        presentations.get(Number(id))?.stop();
         clearOriginal(mesEl(Number(id))[0]);
         setTimeout(() => decorate(Number(id)), 0);
     });
