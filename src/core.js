@@ -10,7 +10,7 @@ import { legacy, resolveStyle, library } from '../lib/styles.js';
 // - message.extra.prism = { h, n, alt?, p? } marks a translation as Prism's: h = hash of the
 //   source it belongs to, n = nuance used, alt = older versions kept for comparison,
 //   p = 1 when only some paragraphs were translated.
-// - A line-level cache in IndexedDB (lib/cache.js) avoids paying twice for the same line.
+// - A passage or line cache in IndexedDB (lib/cache.js) avoids paying twice for the same line.
 
 import { hash, segmentize, assemble, extractBodies, numbered, parseNumbered, tidy, batches, suspicious, acceptLine, statusBody, fixedStatus } from '../lib/segment.js';
 import { characterGuidance, buildSystem, buildUser, presetMessages, promptFor, splitWords, pairKey, LANG_LABEL, termSources, buildPolishSystem, buildPolishUser } from '../lib/prompt.js';
@@ -44,7 +44,7 @@ export const DEFAULTS = Object.freeze({
     notePlace: 'end',           // 'end': numbered across the message and listed at its end; 'line': under each line
     classicRead: true,          // classical idioms and verses: read aloud in hanja sound, meaning in a note
     // reading
-    uiFontSize: 14, uiCaptionSize: 13,
+    uiFontSize: 12, uiCaptionSize: 11, wholeText: true,
     uiTheme: 'glass',           // settings panel look: glass | soft | flat
     uiMode: 'auto',             // settings panel brightness: auto (follows the SillyTavern theme) | light | dark
     tapOriginal: true,
@@ -382,15 +382,15 @@ function contextFor(id) {
  * The exact messages sent to the model for one batch.
  * @returns {{role:string, content:string}[]}
  */
-export function buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies, notes = notesOn() }) {
+export function buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies, passage = false, notes = notesOn() }) {
     const s = S();
     const system = buildSystem({
         settings: s, sourceLang: from, targetLang: to, nuance, book: getBook(), text: source, speaker,
-        context: contextFor(mesId), notes,
+        context: contextFor(mesId), notes, passage,
     });
     const msgs = s.promptMode === 'preset' ? presetMessages(ctx()) : [];
     msgs.push({ role: 'system', content: system });
-    msgs.push({ role: 'user', content: buildUser(numbered(batchBodies), speaker) });
+    msgs.push({ role: 'user', content: buildUser(passage ? batchBodies.join('') : numbered(batchBodies), speaker, passage) });
     return msgs;
 }
 
@@ -470,7 +470,15 @@ export function translationTargets(source, to, only) {
     return { seg, bodies, targets, same };
 }
 
-export function requestGroups(bodies, targets) {
+export function passageBodies(seg, indices) {
+    return indices.map((k, i) => {
+        const gap = i ? seg.slots[k].line - seg.slots[indices[i - 1]].line : 0;
+        return '\n'.repeat(Math.min(2, gap)) + seg.slots[k].body;
+    });
+}
+
+export function requestGroups(bodies, targets, passage = S().wholeText) {
+    if (passage) return targets.length ? [targets] : [];
     const lim = batchLimits();
     return batches(targets.map(k => bodies[k]), lim.chars, lim.count).map(g => g.map(j => targets[j]));
 }
@@ -489,8 +497,25 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
     const s = S();
     const { seg, bodies, same, targets: eligible } = translationTargets(source, to, only);
     const out = new Array(bodies.length).fill(null);
+    const passage = s.wholeText && !only;
+    // Two identical lines can have different speakers or meanings within one passage.
+    const passageKey = passage && s.cacheOn && eligible.length
+        ? cacheKeyFor(from, to, nuance, notes, speaker)('passage-v1:' + hash(JSON.stringify([eligible, contextFor(mesId)])) + ':' + source)
+        : null;
     let targets = eligible;
-    if (s.cacheOn && !fresh) {
+    if (passageKey && !fresh) {
+        const cached = await cacheGet(passageKey);
+        if (cached) {
+            try {
+                const values = JSON.parse(cached);
+                if (Array.isArray(values) && values.length === bodies.length &&
+                    eligible.every(k => typeof values[k] === 'string' && statusBody(seg.slots[k], values[k]))) {
+                    onStep?.(0, 0);
+                    return { seg, out: values, sent: 0, same, missing: 0 };
+                }
+            } catch { /* A malformed entry is a cache miss. */ }
+        }
+    } else if (!passage && s.cacheOn && !fresh) {
         const left = [];
         const keyFor = cacheKeyFor(from, to, nuance, notes, speaker);
         for (const k of targets) {
@@ -500,18 +525,24 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
         targets = left;
     }
 
-    const groups = requestGroups(bodies, targets);
+    const groups = requestGroups(bodies, targets, passage);
     let done = 0;
     let refusal = '';
     onStep?.(0, groups.length);
     await Promise.all(groups.map(idx => withSlot(async () => {
         if (signal?.aborted) throw cancelledError();
-        const ask = async (list) => {
+        const ask = async (list, whole = false) => {
             const sub = list.map(k => bodies[k]);
-            const raw = tidy(await callModel(s, buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies: sub, notes }), { signal, withPreset: s.promptMode === 'preset' }));
+            const raw = tidy(await callModel(s, buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies: whole ? passageBodies(seg, list) : sub, passage: whole, notes }), { signal, withPreset: s.promptMode === 'preset' }));
             // Note lines ("[^1] ...") come after the segments; take them out before reading the tags.
             const { text: reply, notes: noteMap } = extractNotes(raw);
             const map = parseNumbered(reply, sub.length);
+            if (whole && !map.size) {
+                const lines = reply.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+                if (lines.length === sub.length && (lines.length > 1 || !looksLikeRefusal(reply) || /^[“「『"*]/.test(sub[0]))) {
+                    lines.forEach((line, i) => map.set(i + 1, line));
+                }
+            }
             if (!map.size && sub.length === 1 && reply && !reply.includes('\n') && !looksLikeRefusal(reply)) map.set(1, reply);
             if (!map.size) refusal = reply;
             list.forEach((k, j) => {
@@ -522,9 +553,11 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
                 if (ok) out[k] = notes ? attachNotes(ok, noteMap) : stripMarks(ok);
             });
         };
-        await ask(idx);
+        await ask(idx, passage);
         const missing = idx.filter(k => !out[k]);
-        if (missing.length) await ask(missing);
+        if (missing.length) {
+            for (const group of requestGroups(bodies, missing, false)) await ask(group);
+        }
         onStep?.(++done, groups.length);
     })));
 
@@ -533,7 +566,11 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
         throw new Error(`모델이 번역 대신 다른 답을 보냈어요: “${refusal.replace(/\s+/g, ' ').slice(0, 80)}…” `
             + '거절이라면 설정 → 프롬프트에서 “내 프리셋도 함께”를 켜거나 다른 모델을 써 보세요.');
     }
-    await rememberBodies(from, to, nuance, sent.map(k => bodies[k]), sent.map(k => out[k]), { notes, speaker });
+    if (passageKey && s.cacheOn && sent.every(k => out[k])) {
+        await cacheSetMany(new Map([[passageKey, JSON.stringify(out)]]), Number(s.cacheMax) || 3000);
+    } else if (!passage) {
+        await rememberBodies(from, to, nuance, sent.map(k => bodies[k]), sent.map(k => out[k]), { notes, speaker });
+    }
     return { seg, out, sent: sent.length, same, missing: sent.filter(k => !out[k]).length };
 }
 

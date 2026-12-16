@@ -58,7 +58,7 @@ for (const s of systems) {
     assert.match(s, /분석질하다/);
     assert.match(s, /그랬잖아/);
     assert.match(s, /recurring wording/);
-    assert.match(s, /One input line = one output line/);
+    assert.match(s, /Translate the entire passage/);
 }
 console.log('Balanced and martial share rules, separate cache entries and preserve the same source.');
 

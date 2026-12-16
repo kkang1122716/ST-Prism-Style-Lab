@@ -23,6 +23,7 @@ globalThis.fetch = async (url, { body, signal }) => {
 };
 const core = await import('../src/core.js');
 const s = core.S();
+s.wholeText = false; // numbered mode
 Object.assign(s, { apiMode: 'proxy', skipSameLang: false, contextOn: false });
 s.proxy = { provider: 'openai', url: 'https://x.example/v1', key: '', model: 'm' };
 

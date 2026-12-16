@@ -1,7 +1,7 @@
 import { rolePriorities, taskBody } from '../lib/directive.js';
 import { popupSurface } from './surface.js';
 import { renderStyles } from './styles.js';
-import { currentStyle, translationTargets, requestGroups, storyLangOf } from './core.js';
+import { currentStyle, passageBodies, translationTargets, requestGroups, storyLangOf } from './core.js';
 // Settings panel and the prompt preview. The voice & glossary manager is in book.js.
 
 import { LANGS, LANG_LABEL, PROMPT_VARS, lintPrompt, formatRules, NOTES_RULES, CLASSIC_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
@@ -95,12 +95,14 @@ function html() {
         <button type="button" data-page="${id}" ${id === 'collect' ? 'id="pz_collect"' : ''}>${glyph(id)}${name}</button>`).join('')}
       </nav>
       <div class="pz-panes">
+       <div class="pz-pane pz-library" tabindex="-1" data-pane="collect"></div>
        <div class="pz-pane" tabindex="-1" data-pane="home">
         <div class="pz-banner">${ART}<small>MY CHAT</small><b id="pz_chat_name"></b><span data-sum="pair"></span></div>
         <div class="pz-columns">
         <div class="pz-stack">
         <div class="pz-sec">
         <div id="pz_pair">
+        <button type="button" class="pz-model-link" data-page="model">${glyph('model')}번역 모델<span data-sum="model"></span>${glyph('next')}</button>
         <div class="pz-langs">
           <label class="pz-field"><span>이야기 언어</span><select class="text_pole" data-k="storyLang">${langOptions(true)}</select></label>
           <button type="button" class="pz-swap" id="pz_swap" title="서로 바꾸기" aria-label="언어 서로 바꾸기">${glyph('swap')}</button>
@@ -134,7 +136,7 @@ function html() {
         ${tog('autoGreeting', '첫 인사말(그리팅)도 자동 번역', '새 채팅을 만들 때만 적용해요. 기존 채팅을 다시 열 때는 요청하지 않아요.')}
         ${tog('translateUser', '내 메시지도 번역')}
         ${tog('skipSameLang', '이미 보는 언어인 문장은 건너뛰기', '줄마다 확인해서 이미 보는 언어인 줄은 그대로 둬요')}
-        ${tog('retranslateOnEdit', '원문이 바뀌면 다시 번역', '메시지 수정·이어쓰기 뒤에만. 바뀌지 않은 줄은 캐시로 처리돼요')}
+        ${tog('retranslateOnEdit', '원문이 바뀌면 다시 번역', '메시지 수정·이어쓰기 뒤에만. 본문 전체 번역은 메시지를 다시 보내요')}
         <div class="pz-note">이미 번역된 메시지(다른 확장이 번역한 것 포함)는 자동으로 다시 번역하지 않아요.</div>
         <button class="menu_button pz-wide pz-primary" id="pz_chat_all"><i class="fa-solid fa-list-check"></i> 화면의 번역 안 된 메시지 모두 번역</button>
       `))}
@@ -159,8 +161,8 @@ function html() {
         <div class="pz-launch-options">${Object.entries(QUICK_LINKS).map(([key, title]) => tog('launcher.' + key, title)).join('')}</div>
       `) + sec('type', 'fa-text-height', '글자 크기', `
         <div class="pz-grid2">
-          ${fontPicker('uiFontSize', '본문', 12, 20, 14)}
-          ${fontPicker('uiCaptionSize', '설명', 11, 18, 13)}
+          ${fontPicker('uiFontSize', '본문', 10, 20, 12)}
+          ${fontPicker('uiCaptionSize', '설명', 9, 18, 11)}
         </div>
         <div class="pz-note">Prism 설정과 팝업에만 적용돼요. 채팅 글자 크기는 그대로예요.</div>
       `) + sec('read', 'fa-hand-pointer', '읽기 · 문단 탭', `
@@ -204,6 +206,7 @@ function html() {
           <label class="pz-field"><span>온도</span><input class="text_pole" type="number" step="0.1" min="0" max="2" data-k="proxy.temperature" data-type="number"></label>
           <div class="pz-note warn">키는 SillyTavern 설정 파일에 그대로 저장돼요. 가능하면 연결 프로필을 쓰세요.</div>
         </div>
+        ${tog('wholeText', '본문 전체 번역', '번호 없이 메시지를 한 번에 번역해요. 끄면 줄 번호 방식으로 돌아가요.')}
         <label class="pz-field"><span>한 번에 보낼 분량 <small>(메시지가 이보다 길면 나눠서 보내요)</small></span>
           <select class="text_pole" data-k="batchChars" data-type="number">
             <option value="2000">2,000자씩</option>
@@ -288,8 +291,8 @@ function html() {
           <button class="menu_button" id="pz_clean"><i class="fa-solid fa-broom"></i> 이전 번역본 정리</button>
           <button class="menu_button" id="pz_remove"><i class="fa-solid fa-trash"></i> 이 채팅의 Prism 번역 지우기</button>
         </div>
-        ${tog('cacheOn', '줄 단위 번역 캐시', '같은 문장은 다시 요청하지 않아요. 브라우저에만 저장돼요')}
-        <label class="pz-field pz-inline-field"><span>캐시 최대 줄 수</span><input class="text_pole" type="number" min="100" step="100" data-k="cacheMax" data-type="number"></label>
+        ${tog('cacheOn', '번역 캐시', '전체 번역은 메시지별로, 번호 방식은 줄별로 재사용해요. 브라우저에만 저장돼요')}
+        <label class="pz-field pz-inline-field"><span>캐시 최대 항목 수</span><input class="text_pole" type="number" min="100" step="100" data-k="cacheMax" data-type="number"></label>
         <div class="pz-btnrow"><button class="menu_button" id="pz_cache_clear"><i class="fa-solid fa-eraser"></i> 캐시 비우기 <span id="pz_cache_n"></span></button></div>
         <div class="pz-note">번역문은 SillyTavern 기본 칸(display_text)에 저장돼서, Prism을 지워도 채팅에 그대로 남아요.</div>
       `))}
@@ -329,8 +332,9 @@ function derived() {
     $('body').toggleClass('pz-off', !s.enabled);
     $('#pz_settings').toggleClass('pz-disabled', !s.enabled);
     $('#pz_settings [data-k="contextCount"]').closest('.pz-field').toggle(!!s.contextOn);
+    $('#pz_settings [data-k=batchChars]').closest('.pz-field').toggle(!s.wholeText);
     const whole = Number(s.batchChars) === 0;
-    $('#pz_batch_note').toggleClass('warn', whole).text(whole
+    $('#pz_batch_note').toggleClass('warn', !s.wholeText && whole).text(s.wholeText ? '문단이 맞지 않으면 번호를 붙여 한 번 더 요청해요. 추가 비용이 들 수 있어요.' : whole
         ? '긴 메시지도 한 번에 보내요. 답이 “최대 응답 토큰”에 걸리면 뒤쪽이 잘려서 그 줄들만 다시 요청해요. 긴 메시지를 자주 번역한다면 최대 응답 토큰을 넉넉히(예: 8000 이상) 올려 두세요.'
         : '글자 수나 줄 수가 한도를 넘으면 나눠 보내요. 지침 탭의 전송 내용 미리보기에서 예상 횟수를 확인하세요.');
     $('#pz_pm_note').text(s.promptMode === 'preset'
@@ -347,7 +351,7 @@ function derived() {
         style: `${recipe}${s.contextOn ? ` · 앞 ${s.contextCount}개 참고` : ''}${s.notes !== false ? ' · 역주' : ''}`,
         read: s.tapOriginal ? { below: '아래에 펼치기', bubble: '말풍선', replace: '문단 바꾸기' }[s.origMode] : '문단 탭 꺼짐',
         buttons: s.btnPlace === 'bar' ? '바로 보이게' : '… 메뉴 안',
-        model: ROUTE[s.apiMode],
+        model: (s.apiMode === 'proxy' ? s.proxy?.model : s.apiMode === 'profile' ? listProfiles().find(p => p.id === s.profileId)?.name : '') || ROUTE[s.apiMode],
         prompt: s.promptMode === 'preset' ? '프리셋 포함' : '번역 프롬프트만',
         book: (() => { const b = getBook(); return b ? `말투 ${b.voices.length} · 용어 ${b.glossary.length} · 예시 ${b.examples.length}` : owner ? '말투 0 · 용어 0 · 예시 0' : '캐릭터 채팅에서 사용'; })(),
         store: `번역본 ${s.keepVersions}개 보관${s.cacheOn ? ' · 캐시 켬' : ''}`,
@@ -377,8 +381,12 @@ function paneShown(id) {
     return document.getElementById('pz_settings')?.open && $('#pz_settings .pz-pane.on').data('pane') === id;
 }
 
-function showTab(id) {
+function showTab(id, bookTab = 'scan') {
     const root = document.getElementById('pz_settings');
+    const host = root.querySelector('[data-pane=collect]');
+    if (id === 'collect') {
+        if (!host.firstElementChild) openBook(host, refreshPanel, bookTab);
+    } else host.dispatchEvent(new Event('leave'));
     root.querySelectorAll('.pz-rail button').forEach(btn => {
         btn.setAttribute('aria-current', btn.dataset.page === id ? 'page' : 'false');
     });
@@ -498,7 +506,6 @@ export function mountSettings() {
         syncForm();
         syncChatAuto();
         const page = this.dataset.quick;
-        if (page === 'collect') return openBook(refreshPanel, 'scan');
         showTab(page || 'home');
         panel.showModal();
     });
@@ -506,6 +513,9 @@ export function mountSettings() {
         if (['Enter', ' '].includes(e.key)) { e.preventDefault(); e.currentTarget.click(); }
     });
     $('#pz_close').on('click', () => panel.close());
+    panel.addEventListener('close', () => {
+        if (!panel.open) panel.querySelector('[data-pane=collect]').dispatchEvent(new Event('leave'));
+    });
     showTab('home');
     syncForm();
     promptToCurrent();
@@ -541,7 +551,6 @@ export function mountSettings() {
     });
     hooks.onChatAuto = () => { syncChatAuto(); derived(); };
     root.on('click', '[data-page]', function () {
-        if (this.dataset.page === 'collect') return openBook(refreshPanel, 'scan');
         showTab(this.dataset.page);
     });
     root.on('click', '.pz-back', () => showTab('home'));
@@ -587,7 +596,7 @@ export function mountSettings() {
     $('#pz_prompt_reset').on('click', () => { delete S().langPrompts[promptKey()]; save(); loadPrompt(); });
     $('#pz_preview').on('click', openPreview);
 
-    $('#pz_book_open').on('click', () => openBook(refreshPanel));
+    $('#pz_book_open').on('click', () => showTab('collect', 'voices'));
     $('#pz_export').on('click', exportBook);
     $('#pz_import').on('click', () => $('#pz_import_file').trigger('click'));
     $('#pz_import_file').on('change', function () { importBook(this.files?.[0], refreshPanel); this.value = ''; });
@@ -632,7 +641,7 @@ async function openPreview() {
     const render = (id) => {
         const m = c.chat[id];
         if (!m) { root.querySelector('.pz-rows').innerHTML = '<div class="pz-empty">메시지가 없어요.</div>'; return; }
-        const { bodies, targets } = translationTargets(m.mes, s.viewLang);
+        const { seg, bodies, targets } = translationTargets(m.mes, s.viewLang);
         const groups = requestGroups(bodies, targets);
         const rows = root.querySelector('.pz-rows');
         if (!groups.length) { rows.textContent = '보낼 문장이 없어요 (이미 보는 언어이거나 빈 메시지).'; return; }
@@ -641,8 +650,8 @@ async function openPreview() {
             <br>캐시를 쓰면 줄어들 수 있고 누락된 줄은 한 번 더 요청해요.
             ${s.polish ? '다듬기가 켜져 있어 초벌 이후 추가 요청이 발생해요.' : '다듬기 꺼짐'}</div>`;
         rows.innerHTML = summary + groups.map((indices, i) => {
-            const batchBodies = indices.map(k => bodies[k]);
-            const msgs = buildMessages({ source: m.mes, from, to: s.viewLang, nuance, speaker: m.name, mesId: id, batchBodies });
+            const batchBodies = s.wholeText ? passageBodies(seg, indices) : indices.map(k => bodies[k]);
+            const msgs = buildMessages({ source: m.mes, from, to: s.viewLang, nuance, speaker: m.name, mesId: id, batchBodies, passage: s.wholeText });
             const chars = batchBodies.reduce((n, line) => n + line.length, 0);
             return `<details ${i === 0 ? 'open' : ''}><summary>요청 ${i + 1} · 본문 ${chars.toLocaleString()}자 · ${indices.length}줄</summary>`
                 + msgs.map(x => `<div class="pz-msg"><div class="pz-msg-role pz-role-${esc(x.role)}">${esc(x.role)}</div><pre>${esc(x.content)}</pre></div>`).join('')

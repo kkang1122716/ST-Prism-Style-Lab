@@ -12,9 +12,10 @@ const context = {
 };
 globalThis.SillyTavern = { getContext: () => context };
 const s = S();
-assert.equal(s.uiFontSize, 14);
-assert.equal(s.uiCaptionSize, 13);
+assert.equal(s.uiFontSize, 12);
+assert.equal(s.uiCaptionSize, 11);
 s.cacheOn = false;
+s.wholeText = false;
 
 async function check(text, limit, expected) {
     calls.length = 0;
