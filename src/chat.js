@@ -1,4 +1,4 @@
-import { popupSurface } from './surface.js';
+import { popupSurface, confirmPanel, showPanel } from './surface.js';
 import { library } from '../lib/styles.js';
 import { currentStyle } from './core.js';
 // Everything that happens inside the chat: message buttons, paragraph taps, the version
@@ -8,7 +8,7 @@ import { segmentize, assemble, diffWords, plain, tokenize, repairEdit } from '..
 import { reviewFor, reviewMatches, reviewGroups, recommend } from './recommend.js';
 import { toMarked, attachNotes, withoutNotes, gatherFootnotes } from '../lib/notes.js';
 import {
-    ctx, S, esc, jobs, hooks, isOurs, isForeign, isStale, prismOf, currentBodies,
+    ctx, S, esc, methodLabel, jobs, hooks, isOurs, isForeign, isStale, prismOf, currentBodies,
     storeTranslation, dropTranslation, translateMessage, translateSlots, rememberBodies,
     cancelMessage, cancelAll, storyLangOf, getBook, save, autoOn, editRetranslate, chatAuto, setChatAuto, inChat,
 } from './core.js';
@@ -300,7 +300,7 @@ async function onButton(ev) {
         else if (isOurs(m) || isForeign(m)) toggleOriginal(id);
         else translateMessage(id);
     } else if (act === 'redo') {
-        if (isForeign(m) && !await ctx().Popup.show.confirm('다른 확장이 번역한 메시지예요', 'Prism으로 다시 번역할까요? 기존 번역은 바뀌어요.')) return;
+        if (isForeign(m) && !await confirmPanel('다른 확장이 번역한 메시지예요', 'Prism으로 다시 번역할까요? 기존 번역은 바뀌어요.')) return;
         if (isForeign(m)) dropTranslation(m);
         translateMessage(id, { redo: true });
     } else if (act === 'versions') {
@@ -866,7 +866,7 @@ export async function openVersions(id) {
     const source = m.mes;
     const seg = segmentize(source);
     let st = reviewFor(m, seg);
-    let adding = false, hideDiff = false;
+    let adding = false, hideDiff = false, wholeText = S().wholeText;
     const root = popupSurface('versions');
     const countChanges = () => st.chosen.filter((text, k) => text !== st.versions[0]?.b[k]).length;
     const progress = () => {
@@ -883,6 +883,8 @@ export async function openVersions(id) {
         el.textContent = match + (changed ? `적용하면 ${changed}개 문단이 바뀌어요.` : '현재 번역과 같아 변경할 문단이 없어요.');
     };
 
+    const candidateMethods = tags => [...new Set(tags.map(tag => tag === 'AI'
+        ? 'AI 추천' : methodLabel(st.versions[tag.charCodeAt(0) - 65]?.method)))].join(' · ');
     const candidates = (k) => {
         const list = [];
         const add = (text, tag) => {
@@ -905,7 +907,7 @@ export async function openVersions(id) {
         const action = count && remaining ? '빠진 문단 추천' : count ? '다시 추천' : 'AI 추천';
         const requests = reviewGroups(st).length;
         const diff = seg.slots.filter((_, k) => candidates(k).length > 1).length;
-        const legend = versions.map((v, i) => `<button class="pz-pill" data-all="${i}"><b>${LETTER(i)}</b>${esc(v.label)} · ${esc(v.style?.name || nuanceName(v.n))}</button>`).join('')
+        const legend = versions.map((v, i) => `<button class="pz-pill" data-all="${i}"><b>${LETTER(i)}</b>${esc(v.label)} · ${esc(methodLabel(v.method))} · ${esc(v.style?.name || nuanceName(v.n))}</button>`).join('')
             + (count ? '<button class="pz-pill" data-all="ai"><b>AI</b>추천 전체 선택</button>' : '');
         const opts = [`<option value="">현재 설정 · ${esc(currentStyle().name)}</option>`, ...Object.entries(library(S())).map(([id, r]) =>
             `<option value="${esc(id)}" ${id === st.newNuance ? 'selected' : ''}>${esc(r.name)}</option>`)].join('');
@@ -917,7 +919,7 @@ export async function openVersions(id) {
             const body = st.editing.has(k)
                 ? `<textarea class="text_pole pz-edit-area" data-k="${k}" rows="3">${esc(chosen)}</textarea>`
                 : cands.map((x, ci) => `<button class="pz-cand ${x.text === chosen ? 'on' : ''}" data-k="${k}" data-text="${esc(x.text)}">
-                    <span class="pz-tag${x.tags.includes('AI') ? ' pz-ai-tag' : ''}">${x.tags.join('·')}</span><span class="pz-txt">${ci === 0 ? esc(pretty(x.text)) : marked(cands[0].text, x.text)}</span></button>`).join('')
+                    <span class="pz-tag${x.tags.includes('AI') ? ' pz-ai-tag' : ''}">${x.tags.join('·')}</span><span class="pz-candidate-method">${esc(candidateMethods(x.tags))}</span><span class="pz-txt">${ci === 0 ? esc(pretty(x.text)) : marked(cands[0].text, x.text)}</span></button>`).join('')
                   + (custom ? `<div class="pz-cand on pz-custom"><span class="pz-tag">수정</span><span class="pz-txt">${esc(pretty(chosen))}</span></div>` : '');
             return `<div class="pz-row">
                 <div class="pz-src"><span class="pz-num">${k + 1}</span>${esc(slot.body)}</div>
@@ -929,6 +931,10 @@ export async function openVersions(id) {
             <div class="pz-pop-head"><i class="fa-solid fa-layer-group"></i><div><b>번역본 모아보기</b><small>문단마다 마음에 드는 번역을 누른 뒤 “적용”. <mark class="pz-diff">표시</mark>는 첫 후보와 달라진 곳</small></div></div>
             <button class="menu_button pz-whole-btn" ${busy ? 'disabled' : ''}>선택한 번역 전체 고치기</button>
             <div class="pz-pills">${legend}</div>
+            <label class="pz-method">새 번역 방식<select class="text_pole" ${busy ? 'disabled' : ''}>
+                <option value="whole" ${wholeText ? 'selected' : ''}>전체 번역</option>
+                <option value="numbered" ${wholeText ? '' : 'selected'}>줄 번호 번역 (기존)</option>
+            </select></label>
             <div class="pz-toolbar">
                 <button class="menu_button pz-ai" ${!requests || busy ? 'disabled' : ''}><i class="fa-solid fa-wand-magic-sparkles"></i> ${run?.running ? '추천 중…' : action}</button>
                 <span class="pz-newver"><select class="text_pole pz-nuance" aria-label="새 번역본 스타일">${opts}</select>
@@ -1007,7 +1013,7 @@ export async function openVersions(id) {
             if ((Number(S().keepVersions) || 1) < 2) { toastr.warning('저장 설정의 “보관할 번역본 수”를 2 이상으로 올려 주세요.', 'Prism'); return; }
             if (st.run?.running || adding) return;
             adding = true; render();
-            await translateMessage(id, { redo: true, nuance: st.newNuance || undefined });
+            await translateMessage(id, { redo: true, wholeText, nuance: st.newNuance || undefined });
             adding = false;
             if (ctx().chat[id] !== m || m.mes !== source || st.view !== view) return;
             if (!reviewMatches(m, st)) {
@@ -1025,12 +1031,15 @@ export async function openVersions(id) {
             updateCount();
         }
     });
-    root.addEventListener('change', (ev) => { if (ev.target.matches('.pz-nuance')) st.newNuance = ev.target.value; });
+    root.addEventListener('change', (ev) => {
+        if (ev.target.matches('.pz-nuance')) st.newNuance = ev.target.value;
+        if (ev.target.matches('.pz-method select')) wholeText = ev.target.value === 'whole';
+    });
 
     render();
     let closing;
-    const res = await new c.Popup(root, c.POPUP_TYPE.TEXT, '', {
-        okButton: '적용', cancelButton: '닫기', wide: true, large: true, allowVerticalScrolling: true, leftAlign: true,
+    const res = await showPanel(c, root, {
+        okButton: '적용', cancelButton: '닫기',
         onClosing: popup => {
             if (popup?.result === c.POPUP_RESULT.AFFIRMATIVE && (st.run?.running || adding)) {
                 toastr.info('작업이 끝나면 적용할 수 있어요. 지금 닫아도 요청은 계속돼요.', 'Prism');
@@ -1039,7 +1048,7 @@ export async function openVersions(id) {
             closing = performance.now();
             return true;
         },
-    }).show();
+    });
     if (st.view === view) st.view = null;
     if (res !== c.POPUP_RESULT.AFFIRMATIVE || st.run?.running || adding) return;
     const closed = performance.now();
@@ -1055,7 +1064,8 @@ export async function openVersions(id) {
         return;
     }
     const changed = countChanges();
-    storeTranslation(msg, final, { n: 0, keepPrev: !s.clearAltOnMerge });
+    const picked = st.versions.find(v => v.t === final);
+    storeTranslation(msg, final, { n: picked?.n || 0, style: picked?.style, method: picked ? picked.method : 'merged', keepPrev: !s.clearAltOnMerge });
     if (s.clearAltOnMerge) delete msg.extra.prism.alt;
     const assembled = performance.now();
     rerender(id);
@@ -1118,8 +1128,8 @@ async function editTogether(bodies) {
         info.textContent = `${chunks.length - 1}곳을 바꿨어요.`;
     };
     let after;
-    const result = await new c.Popup(root, c.POPUP_TYPE.TEXT, '', {
-        okButton: '완료', cancelButton: '취소', wide: true, large: true, allowVerticalScrolling: true, leftAlign: true,
+    const result = await showPanel(c, root, {
+        okButton: '완료', cancelButton: '취소',
         onClosing: popup => {
             if (popup.result !== c.POPUP_RESULT.AFFIRMATIVE) return true;
             const rows = area.value.trim().split(/\n[ \t]*\n+/);
@@ -1141,7 +1151,7 @@ async function editTogether(bodies) {
             }
             return true;
         },
-    }).show();
+    });
     return result === c.POPUP_RESULT.AFFIRMATIVE ? after : null;
 }
 
@@ -1162,7 +1172,7 @@ export async function openEditor(id, focus = null) {
             <div class="pz-ed text_pole" contenteditable="true" data-k="${k}">${editableHtml(before[k])}</div>
         </div>`).join('');
     root.innerHTML = `
-        <div class="pz-pop-head"><i class="fa-solid fa-pen-nib"></i><div><b>번역 손수정</b><small>회색 칩은 HTML 태그·매크로라 지워도 저장할 때 제자리로 돌아와요. 짝이 깨진 *·** 같은 기호도 자동으로 닫아요.</small></div></div>
+        <div class="pz-pop-head"><i class="fa-solid fa-pen-nib"></i><div><b>번역 손수정 · ${esc(methodLabel(prismOf(m).method))}</b><small>회색 칩은 HTML 태그·매크로라 지워도 저장할 때 제자리로 돌아와요. 짝이 깨진 *·** 같은 기호도 자동으로 닫아요.</small></div></div>
         <button class="menu_button pz-whole-btn">번역문 전체 고치기 · 모두 바꾸기</button>
         ${focus?.length && focus.length < seg.slots.length ? '<button class="pz-link pz-show-all">모든 문단 보기</button>' : ''}
         <div class="pz-rows">${rows()}</div>`;
@@ -1189,7 +1199,7 @@ export async function openEditor(id, focus = null) {
     });
     const collect = () => new Map([...root.querySelectorAll('.pz-ed')].map(el => [Number(el.dataset.k), readEditable(el)]));
 
-    const res = await new c.Popup(root, c.POPUP_TYPE.TEXT, '', { okButton: '저장', cancelButton: '취소', wide: true, large: true, allowVerticalScrolling: true, leftAlign: true }).show();
+    const res = await showPanel(c, root, { okButton: '저장', cancelButton: '취소' });
     if (res !== c.POPUP_RESULT.AFFIRMATIVE) return;
     const msg = c.chat[id];
     if (ctx().chat[id] !== m || !isOurs(msg) || msg.mes !== source || msg.extra.display_text !== displayed) { toastr.warning('그 사이 메시지가 바뀌어서 저장하지 않았어요.', 'Prism'); return; }
@@ -1202,7 +1212,7 @@ export async function openEditor(id, focus = null) {
     if (!changed) return;
     const s = S();
     const from = storyLangOf(msg.mes);
-    storeTranslation(msg, assemble(seg, after), { n: prismOf(msg).n, style: prismOf(msg).style, keepPrev: true, partial: !!prismOf(msg).p });
+    storeTranslation(msg, assemble(seg, after), { n: prismOf(msg).n, style: prismOf(msg).style, method: prismOf(msg).method, kind: 'edited', keepPrev: true, partial: !!prismOf(msg).p });
     learnEdits(seg, before, after, from, s.viewLang);
     rerender(id);
     const saved = c.saveChat();

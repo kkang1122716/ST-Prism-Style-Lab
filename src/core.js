@@ -262,12 +262,17 @@ export const isForeign = (m) => !!(m?.extra?.display_text && !m.extra.prism);
 /** Prism translated an older version of the text. */
 export const isStale = (m) => !!(m?.extra?.prism && !prismOf(m));
 
+export function methodLabel(method) {
+    return ({ whole: '전체 번역', numbered: '줄 번호 번역', retry: '전체 → 줄 번호 재시도',
+        paragraph: '문단 재번역', merged: '선택·편집', legacy: '방식 미기록' })[method] || '방식 미기록';
+}
+
 export function versionsOf(m) {
     const p = prismOf(m);
     if (!p || !m.extra.display_text) return [];
-    const kind = (k) => ({ draft: ' · 초벌', polished: ' · 다듬음' }[k] || '');
-    return [{ t: m.extra.display_text, n: p.n, style: p.style, label: `현재${kind(p.k)}` },
-        ...(p.alt || []).map((a, i) => ({ t: a.t, n: a.n, style: a.style, label: `이전 ${i + 1}${kind(a.k)}` }))];
+    const kind = (k) => ({ draft: ' · 초벌', polished: ' · 다듬음', edited: ' · 손수정' }[k] || '');
+    return [{ t: m.extra.display_text, n: p.n, style: p.style, method: p.method, label: `현재${kind(p.k)}` },
+        ...(p.alt || []).map((a, i) => ({ t: a.t, n: a.n, style: a.style, method: a.method, label: `이전 ${i + 1}${kind(a.k)}` }))];
 }
 
 /** Translated bodies of the current translation, aligned with segmentize(m.mes). */
@@ -283,16 +288,17 @@ export function currentBodies(m, seg = segmentize(m.mes)) {
  *   kind marks a draft and its polished version (다듬기 단계); minKeep keeps at least that many
  *   older versions whatever the setting, so a draft is never dropped by its own polishing.
  */
-export function storeTranslation(m, text, { n = 0, style, keepPrev = false, partial = false, kind = '', minKeep = 0 } = {}) {
+export function storeTranslation(m, text, { n = 0, style, keepPrev = false, partial = false, kind = '', method, minKeep = 0 } = {}) {
     const s = S();
     const old = prismOf(m);
-    const prev = old && m.extra.display_text ? { t: m.extra.display_text, n: old.n, style: old.style, ...(old.k ? { k: old.k } : {}) } : null;
+    const prev = old && m.extra.display_text ? { t: m.extra.display_text, n: old.n, style: old.style, method: old.method, ...(old.k ? { k: old.k } : {}) } : null;
     const keep = Math.max(minKeep, (Number(s.keepVersions) || 1) - 1);
     let alt = keepPrev ? [...(prev ? [prev] : []), ...(old?.alt || [])] : (old?.alt || []);
-    alt = alt.filter((a, i, arr) => (a.t !== text || a.style?.key !== style?.key) && arr.findIndex(b => b.t === a.t && b.style?.key === a.style?.key) === i).slice(0, keep);
+    alt = alt.filter((a, i, arr) => (a.t !== text || a.style?.key !== style?.key || a.method !== method) && arr.findIndex(b => b.t === a.t && b.style?.key === a.style?.key && b.method === a.method) === i).slice(0, keep);
     m.extra ??= {};
     m.extra.display_text = text;
     const p = { h: hash(m.mes), n };
+    if (method) p.method = method;
     if (style) p.style = style;
     if (alt.length) p.alt = alt;
     if (partial) p.p = 1;
@@ -493,11 +499,12 @@ export function requestGroups(bodies, targets, passage = S().wholeText) {
  * @param {boolean} [o.notes] ask for translator's notes (default: the setting)
  * @returns {Promise<{ seg, out: (string|null)[], sent: number, same: number, missing: number }>}
  */
-export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, fresh = false, notes = notesOn() } = {}) {
+export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, wholeText = S().wholeText, fresh = false, notes = notesOn() } = {}) {
     const s = S();
     const { seg, bodies, same, targets: eligible } = translationTargets(source, to, only);
     const out = new Array(bodies.length).fill(null);
-    const passage = s.wholeText && !only;
+    const passage = wholeText && !only;
+    let method = only ? 'paragraph' : passage ? 'whole' : 'numbered';
     // Two identical lines can have different speakers or meanings within one passage.
     const passageKey = passage && s.cacheOn && eligible.length
         ? cacheKeyFor(from, to, nuance, notes, speaker)('passage-v1:' + hash(JSON.stringify([eligible, contextFor(mesId)])) + ':' + source)
@@ -507,11 +514,12 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
         const cached = await cacheGet(passageKey);
         if (cached) {
             try {
-                const values = JSON.parse(cached);
+                const record = JSON.parse(cached);
+                const values = Array.isArray(record) ? record : record?.values;
                 if (Array.isArray(values) && values.length === bodies.length &&
                     eligible.every(k => typeof values[k] === 'string' && statusBody(seg.slots[k], values[k]))) {
                     onStep?.(0, 0);
-                    return { seg, out: values, sent: 0, same, missing: 0 };
+                    return { seg, method: record.method || 'legacy', out: values, sent: 0, same, missing: 0 };
                 }
             } catch { /* A malformed entry is a cache miss. */ }
         }
@@ -556,6 +564,7 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
         await ask(idx, passage);
         const missing = idx.filter(k => !out[k]);
         if (missing.length) {
+            if (passage) method = 'retry';
             for (const group of requestGroups(bodies, missing, false)) await ask(group);
         }
         onStep?.(++done, groups.length);
@@ -567,11 +576,11 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
             + '거절이라면 설정 → 프롬프트에서 “내 프리셋도 함께”를 켜거나 다른 모델을 써 보세요.');
     }
     if (passageKey && s.cacheOn && sent.every(k => out[k])) {
-        await cacheSetMany(new Map([[passageKey, JSON.stringify(out)]]), Number(s.cacheMax) || 3000);
+        await cacheSetMany(new Map([[passageKey, JSON.stringify({ values: out, method })]]), Number(s.cacheMax) || 3000);
     } else if (!passage) {
         await rememberBodies(from, to, nuance, sent.map(k => bodies[k]), sent.map(k => out[k]), { notes, speaker });
     }
-    return { seg, out, sent: sent.length, same, missing: sent.filter(k => !out[k]).length };
+    return { seg, method, out, sent: sent.length, same, missing: sent.filter(k => !out[k]).length };
 }
 
 /**
@@ -622,7 +631,7 @@ async function polishSlots(seg, bodies, pick, { from, to, signal, style, speaker
  * @param {{ redo?: boolean, nuance?: number|string, quiet?: boolean, automatic?: boolean, only?: number[] }} [opt]
  * @returns {Promise<boolean>}
  */
-export async function translateMessage(id, { redo = false, nuance, quiet = false, only, automatic = false } = {}) {
+export async function translateMessage(id, { redo = false, nuance, quiet = false, only, wholeText, automatic = false } = {}) {
     id = Number(id);
     const c = ctx();
     const s = S();
@@ -643,7 +652,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
     try {
         const res = await translateSlots(source, {
             from: storyLangOf(source), to: s.viewLang, nuance: used, speaker: m.name, mesId: id, signal: ctrl.signal,
-            onStep: (d, t) => hooks.onProgress?.(id, d, t), only, fresh: redo,
+            onStep: (d, t) => hooks.onProgress?.(id, d, t), only, wholeText, fresh: redo,
         });
         if (!mine() || c.chat[id] !== m || m.mes !== source) return false; // replaced or changed meanwhile
         if (!res.seg.slots.length || res.out.every(x => !x)) {
@@ -658,7 +667,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
         const merged = base.map((b, k) => res.out[k] ?? b);
         const partial = !!only && (!isOurs(m) || !!prismOf(m)?.p);
         const polish = !!s.polish;
-        storeTranslation(m, assemble(res.seg, merged), { n: 3, style, keepPrev: redo || (!!only && isOurs(m)), partial, kind: polish ? 'draft' : '' });
+        storeTranslation(m, assemble(res.seg, merged), { n: 3, style, method: res.method, keepPrev: redo || (!!only && isOurs(m)), partial, kind: polish ? 'draft' : '' });
         if (polish) {
             // Show the draft at once, then polish it; the draft stays as an older version to compare.
             hooks.onDraft?.(id, automatic);
@@ -667,7 +676,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
                 from: storyLangOf(source), to: s.viewLang, signal: ctrl.signal, style: used, speaker: m.name,
             }).catch(e => { if (e?.name === 'AbortError') throw e; console.warn('[Prism] polish', e); return null; });
             if (!mine() || c.chat[id] !== m || m.mes !== source) return false;
-            if (fixed?.changed) storeTranslation(m, assemble(res.seg, fixed.bodies), { n: 3, style, keepPrev: true, partial, kind: 'polished', minKeep: 1 });
+            if (fixed?.changed) storeTranslation(m, assemble(res.seg, fixed.bodies), { n: 3, style, method: res.method, keepPrev: true, partial, kind: 'polished', minKeep: 1 });
             if (!quiet && fixed) toastr.info(fixed.changed ? `${fixed.changed}개 문단을 다듬었어요. 번역본 모아보기에서 초벌과 비교할 수 있어요.` : '다듬을 곳이 없었어요.', 'Prism', { timeOut: 4000 });
             if (!fixed && !quiet) toastr.warning('다듬기 요청이 실패해서 초벌을 그대로 두었어요.', 'Prism');
         }

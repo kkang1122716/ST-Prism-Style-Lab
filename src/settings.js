@@ -1,5 +1,5 @@
 import { rolePriorities, taskBody } from '../lib/directive.js';
-import { popupSurface } from './surface.js';
+import { popupSurface, confirmPanel, showPanel } from './surface.js';
 import { renderStyles } from './styles.js';
 import { currentStyle, passageBodies, translationTargets, requestGroups, storyLangOf } from './core.js';
 // Settings panel and the prompt preview. The voice & glossary manager is in book.js.
@@ -103,6 +103,7 @@ function html() {
         <div class="pz-sec">
         <div id="pz_pair">
         <button type="button" class="pz-model-link" data-page="model">${glyph('model')}번역 모델<span data-sum="model"></span>${glyph('next')}</button>
+        <small class="pz-method-summary" data-sum="method"></small>
         <div class="pz-langs">
           <label class="pz-field"><span>이야기 언어</span><select class="text_pole" data-k="storyLang">${langOptions(true)}</select></label>
           <button type="button" class="pz-swap" id="pz_swap" title="서로 바꾸기" aria-label="언어 서로 바꾸기">${glyph('swap')}</button>
@@ -351,6 +352,7 @@ function derived() {
         style: `${recipe}${s.contextOn ? ` · 앞 ${s.contextCount}개 참고` : ''}${s.notes !== false ? ' · 역주' : ''}`,
         read: s.tapOriginal ? { below: '아래에 펼치기', bubble: '말풍선', replace: '문단 바꾸기' }[s.origMode] : '문단 탭 꺼짐',
         buttons: s.btnPlace === 'bar' ? '바로 보이게' : '… 메뉴 안',
+        method: s.wholeText ? '기본 방식 · 전체 번역' : '기본 방식 · 줄 번호 번역',
         model: (s.apiMode === 'proxy' ? s.proxy?.model : s.apiMode === 'profile' ? listProfiles().find(p => p.id === s.profileId)?.name : '') || ROUTE[s.apiMode],
         prompt: s.promptMode === 'preset' ? '프리셋 포함' : '번역 프롬프트만',
         book: (() => { const b = getBook(); return b ? `말투 ${b.voices.length} · 용어 ${b.glossary.length} · 예시 ${b.examples.length}` : owner ? '말투 0 · 용어 0 · 예시 0' : '캐릭터 채팅에서 사용'; })(),
@@ -610,7 +612,7 @@ export function mountSettings() {
     $('#pz_history').on('click', () => downloadTranslations(true));
     $('#pz_remove').on('click', async () => {
         const chat = ctx().chat, first = chat[0];
-        if (!await ctx().Popup.show.confirm('이 채팅의 Prism 번역을 지울까요?', '원문은 그대로예요. 다른 확장이 만든 번역은 건드리지 않아요.')) return;
+        if (!await confirmPanel('이 채팅의 Prism 번역을 지울까요?', '원문은 그대로예요. 다른 확장이 만든 번역은 건드리지 않아요.')) return;
         if (ctx().chat !== chat || chat[0] !== first) return;
         resetAutoQueue();
         const changed = new Set(chat.filter(m => m.extra?.prism && m.extra.display_text));
@@ -664,13 +666,13 @@ async function openPreview() {
         <div class="pz-rows"></div>`;
     root.querySelector('.pz-mid').addEventListener('input', (e) => render(Number(e.target.value)));
     render(last);
-    await new c.Popup(root, c.POPUP_TYPE.TEXT, '', { okButton: '닫기', wide: true, large: true, allowVerticalScrolling: true, leftAlign: true }).show();
+    await showPanel(c, root, { okButton: '닫기' });
 }
 
 function downloadTranslations(history) {
     const rows = ctx().chat.flatMap((m, id) => isOurs(m) ? [{
         id, name: m.name, text: m.extra.display_text, partial: !!m.extra.prism.p,
-        style: m.extra.prism.style?.name, previous: m.extra.prism.alt || [],
+        style: m.extra.prism.style?.name, method: m.extra.prism.method, previous: m.extra.prism.alt || [],
     }] : []);
     if (!rows.length) return toastr.info('현재 채팅에 저장된 Prism 번역이 없어요.', 'Prism');
     const text = history ? JSON.stringify(rows, null, 2) : rows.map(row =>

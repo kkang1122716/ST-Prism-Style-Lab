@@ -1,5 +1,5 @@
 import { cleanTerms } from '../lib/book-terms.js';
-import { popupSurface } from './surface.js';
+import { popupSurface, confirmPanel } from './surface.js';
 // The voice & glossary manager: per-character voices, glossary, examples and story
 // background, collecting them from cards, world info and chat, and import / export.
 
@@ -499,11 +499,7 @@ export async function openBook(host, onChange = () => {}, initialTab = 'voices')
         const del = root.querySelector('[data-seldel]');
         if (del) { del.disabled = !view.sel.size; del.querySelector('.pz-selcount').textContent = view.sel.size; }
     });
-    const ask = async (text) => {
-        const c2 = ctx();
-        if (typeof c2.callGenericPopup === 'function') return !!(await c2.callGenericPopup(text, c2.POPUP_TYPE.CONFIRM));
-        return window.confirm(text);
-    };
+    const ask = text => confirmPanel(text);
     root.addEventListener('click', async (ev) => {
         const t = ev.target.closest('button');
         if (!t) return;
@@ -640,7 +636,7 @@ export async function importBook(file, onChange = () => {}) {
     try {
         const data = parseBookFile(await file.text());
         const c = ctx();
-        const r = await c.Popup.show.confirm('같은 항목이 이미 있으면?', '파일 내용으로 <b>갱신</b>할까요?<br><small>갱신하면 원문이 일치하는 표기를 다시 묶고, 해당 용어에서 번역과 같은 원문 표기를 지워요. “새 항목만”은 기존 번역을 유지해요.</small>', { okButton: '갱신', cancelButton: '새 항목만' });
+        const r = await confirmPanel('같은 항목이 이미 있으면?', '갱신하면 같은 표기를 다시 묶고 번역과 일치하는 원문 표기를 지워요. 새 항목만 가져오면 기존 번역을 유지해요.', '갱신', '새 항목만');
         if (r === null || r === undefined) return;
         if (importOwner !== bookOwner()?.key) { toastr.warning('캐릭터가 바뀌어 가져오기를 중단했어요.', 'Prism'); return; }
         const book = getBook(true);

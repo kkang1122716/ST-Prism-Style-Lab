@@ -1,3 +1,4 @@
+import { confirmPanel } from './surface.js';
 import { activeChoice, ctx, esc, inChat, S, save } from './core.js';
 import { slots, selectedId, library, options, resolveStyle, packStyle, importStyle, fidelity } from '../lib/styles.js';
 
@@ -108,7 +109,7 @@ export function renderStyles(onChange, expanded = false, editor = null) {
             select(id);
         } catch (err) { toastr.error(String(err.message)); e.target.value = ''; }
     };
-    root.onclick = e => {
+    root.onclick = async e => {
         const btn = e.target.closest('button');
         if (!btn) return;
         const { slot, id, editSlot, addSlot, action } = btn.dataset;
@@ -132,13 +133,13 @@ export function renderStyles(onChange, expanded = false, editor = null) {
             if (!name) return toastr.warning('스타일 이름을 입력하세요.');
             const existing = Object.keys(recipes).find(k => recipes[k].name === name);
             if (existing && !s.recipes[existing]) return toastr.warning('기본 스타일은 다른 이름으로 저장하세요.');
-            if (existing && !confirm('같은 이름의 스타일을 덮어쓸까요?')) return;
+            if (existing && !await confirmPanel('같은 이름의 스타일을 덮어쓸까요?')) return;
             const key = existing || uid();
             s.recipes[key] = { ...recipe, name };
             return select(key);
         }
         if (action === 'delete') {
-            if (!confirm('이 스타일을 삭제할까요? 이 스타일을 지정한 채팅은 기본으로 돌아가요.')) return;
+            if (!await confirmPanel('이 스타일을 삭제할까요? 이 스타일을 지정한 채팅은 기본으로 돌아가요.')) return;
             delete s.recipes[choice];
             if (s.styleChoice === choice) s.styleChoice = 'balanced';
             return select('balanced');
@@ -146,7 +147,7 @@ export function renderStyles(onChange, expanded = false, editor = null) {
         const group = editor.slot, key = editor.id;
         const edits = s.keywords[group] ??= {};
         if (action === 'restore' || action === 'remove') {
-            if (!confirm(action === 'restore' ? '기본 지시로 되돌릴까요?' : '이 키워드를 삭제하고 사용 중인 스타일에서 기본값으로 바꿀까요?')) return;
+            if (!await confirmPanel(action === 'restore' ? '기본 지시로 되돌릴까요?' : '이 키워드를 삭제하고 사용 중인 스타일에서 기본값으로 바꿀까요?')) return;
             delete edits[key];
             if (action === 'remove') {
                 for (const r of [...Object.values(s.recipes), s.styleChoice]) {

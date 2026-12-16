@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { S, translateSlots, storeTranslation, buildMessages } from '../src/core.js';
+import { S, versionsOf, methodLabel, translateSlots, storeTranslation, buildMessages } from '../src/core.js';
 import { runScan, scanMaterial, mergeBook } from '../src/book.js';
 import { assemble } from '../lib/segment.js';
 
@@ -20,6 +20,7 @@ assert.equal(s.wholeText, true);
 const options = { from: 'English', to: 'Korean', nuance: 3 };
 const source = 'Right.\n\nRight.';
 const res = await translateSlots(source, options);
+assert.equal(res.method, "whole");
 assert.equal(calls.length, 1);
 assert.match(calls[0].at(-1).content, /<segments>\nRight\.\n\nRight\.\n<\/segments>/);
 assert.doesNotMatch(calls[0][0].content, /\[#1\]/);
@@ -40,7 +41,10 @@ c.generateRaw = async ({ prompt }) => {
     assert.equal(prompt.at(-1).content.includes('[#1]'), n > 0);
     return n++ ? '[#1] 가\n[#2] 나' : '합쳐진 문장';
 };
-assert.deepEqual((await translateSlots('One\nTwo', options)).out, ['가', '나']);
+const retry = await translateSlots('One\nTwo', options);
+assert.equal(retry.method, 'retry');
+assert.equal((await translateSlots('One\nTwo', options)).method, 'retry');
+assert.deepEqual(retry.out, ['가', '나']);
 assert.equal(n, 2);
 
 Object.assign(s.scan, { chat: true, chatCount: 1, chunkSize: 2000 });
@@ -68,3 +72,16 @@ session.written.set(book.voices[0], book.voices[0].style);
 book.voices[0].style = '직접 수정';
 mergeBook(book, data, false, session);
 assert.equal(book.voices[0].style, '직접 수정');
+
+const record = { mes: 'Hello' };
+storeTranslation(record, '안녕');
+assert.equal(methodLabel(versionsOf(record)[0].method), '방식 미기록');
+for (const method of ['whole', 'numbered']) storeTranslation(record, '안녕', { method, keepPrev: true });
+assert.deepEqual(versionsOf(record).map(v => v.method), ['numbered', 'whole', undefined]);
+c.generateRaw = async ({ prompt }) => {
+    assert.match(prompt.at(-1).content, /\[#1\] Hello/);
+    return '[#1] 안녕';
+};
+assert.equal((await translateSlots('Hello', { ...options, wholeText: false, fresh: true })).method, 'numbered');
+assert.equal((await translateSlots('Hello', { ...options, only: [0], fresh: true })).method, 'paragraph');
+assert.equal(s.wholeText, true);

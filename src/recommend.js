@@ -11,7 +11,7 @@ const sessions = new WeakMap();
 export function reviewMatches(m, state) {
     if (!m || m.mes !== state.source) return false;
     const current = versionsOf(m);
-    return current.length === state.texts.length && current.every((v, i) => v.t === state.texts[i]);
+    return current.length === state.texts.length && current.every((v, i) => v.t === state.texts[i] && v.method === state.methods?.[i]);
 }
 
 export function reviewFor(m, seg) {
@@ -37,7 +37,7 @@ export function reviewFor(m, seg) {
         items.push({ k, source, candidates, full });
     });
     return {
-        source: m.mes, texts: all.map(v => v.t), versions, items,
+        source: m.mes, texts: all.map(v => v.t), methods: all.map(v => v.method), versions, items,
         chosen: versions[0]?.b.slice() || seg.slots.map(x => x.body),
         manual: new Set(), editing: new Map(), showSame: false, newNuance: '',
         ai: {}, run: null, view: null,
