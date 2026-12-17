@@ -11,7 +11,7 @@ import { toMarked, attachNotes, withoutNotes, gatherFootnotes } from '../lib/not
 import {
     ctx, S, esc, methodLabel, jobs, hooks, isOurs, isForeign, isStale, prismOf, currentBodies,
     storeTranslation, dropTranslation, translateMessage, translateSlots, rememberBodies,
-    cancelMessage, cancelAll, attemptedAuto, clearAttempts, saveChatSoon, storyLangOf, getBook, save, autoOn, editRetranslate, chatAuto, setChatAuto, inChat,
+    cancelMessage, cancelAll, rejectedReply, attemptedAuto, clearAttempts, saveChatSoon, storyLangOf, getBook, save, autoOn, editRetranslate, chatAuto, setChatAuto, inChat,
 } from './core.js';
 
 /* ------------------------------------------------------------------ */
@@ -333,10 +333,25 @@ export function refreshButtons() {
 async function requestFromUI(id, only) {
     const m = ctx().chat[id];
     if (!m || jobs.has(id) || (!only && revealSaved(id))) return;
+    if (arrivals.has(id)) return toastr.info('응답이 끝나면 자동으로 번역해요.');
     if (!isOurs(m) && attemptedAuto(id, m)) {
         const source = m.mes, swipe = m.swipe_id ?? 0;
-        if (!await confirmPanel('이미 자동 번역을 요청했어요', '저장된 번역이 없어요. 다시 요청하면 비용이 발생할 수 있어요.', '다시 요청', '취소')) return;
+        const root = popupSurface('confirm');
+        root.append('이미 번역을 요청했어요. 다시 요청하면 비용이 발생할 수 있어요.');
+        const reply = rejectedReply(id);
+        if (reply) {
+            const preview = document.createElement('textarea');
+            preview.readOnly = true;
+            preview.rows = 9;
+            preview.value = reply;
+            preview.setAttribute('aria-label', '이전 응답');
+            root.append(' 줄 수가 맞지 않아 적용하지 않은 이전 응답이에요.', preview);
+        }
+        const choice = await showPanel(ctx(), root, { okButton: '다시 요청', cancelButton: '취소' });
+        if (choice !== ctx().POPUP_RESULT.AFFIRMATIVE) return;
         if (ctx().chat[id] !== m || source !== m.mes || (m.swipe_id ?? 0) !== swipe || jobs.has(id) || isForeign(m) || revealSaved(id)) return;
+        trace('manual-confirmed', id);
+        return translateMessage(id, { only, singleAttempt: true });
     }
     return translateMessage(id, { only });
 }
@@ -1421,14 +1436,14 @@ function generationEnded() {
     if (!m || m.is_user || m.is_system || chat.length < run.length) return;
     if (chat.length === run.length && m.mes === run.last) return;
     // Streaming can end just before MESSAGE_RECEIVED, or omit it entirely.
-    received(chat.length - 1, run.type);
+    received(chat.length - 1, run.type, true);
 }
 
-function received(id, type) {
+function received(id, type, fallback = false) {
     id = Number(id);
     const m = ctx().chat[id];
     if (!m) return;
-    trace('received', id);
+    trace(fallback === true ? 'generation-fallback' : 'received', id);
     const greeting = newGreeting;
     newGreeting = false;
     if (type === 'first_message' && !greeting) return;
@@ -1439,7 +1454,22 @@ function received(id, type) {
     const arrival = { key: chatKey(), type, user: !!m.is_user };
     arrivals.set(id, arrival);
     // Some hosts render first, or skip a second render after streaming.
-    arrival.timer = setTimeout(() => consumeArrival(id), 200);
+    settleArrival(id, type);
+}
+
+function settleArrival(id, type) {
+    const arrival = arrivals.get(id);
+    if (!arrival) return;
+    clearTimeout(arrival.timer);
+    const source = ctx().chat[id]?.mes;
+    arrival.timer = setTimeout(() => {
+        if (arrivals.get(id) !== arrival) return;
+        if (ctx().chat[id]?.mes !== source) {
+            trace('settling-change', id);
+            return settleArrival(id, type);
+        }
+        consumeArrival(id, type);
+    }, arrival.user ? 200 : 1500);
 }
 
 function onRendered(id, type) {
@@ -1456,7 +1486,7 @@ function onRendered(id, type) {
         const node = mesEl(id)[0];
         if (node) observer.observe(node);
     } else decorate(id);
-    consumeArrival(id, type);
+    settleArrival(id, type);
 }
 
 function consumeArrival(id, type) {
@@ -1487,11 +1517,13 @@ function onUpdated(id) {
     const m = ctx().chat[id];
     if (!m) return;
     presentations.get(id)?.check();
+    if (arrivals.has(id)) settleArrival(id);
     const job = jobs.get(id);
     if (job && job.source !== m.mes) {               // edited while its translation was running
         if (isStale(m)) { dropTranslation(m); decorate(id); }
+        trace('source-changed-during-request', id);
+        cancelMessage(id);
         if (editRetranslate(m)) translateMessage(id, { quiet: true, automatic: true });
-        else cancelMessage(id);
         return;
     }
     if (isOurs(m)) {

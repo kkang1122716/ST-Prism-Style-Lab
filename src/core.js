@@ -247,9 +247,13 @@ export function cancelAll(reason = 'user') {
 
 // Bound duplicate protection to recent responses in the active chat, even without the translation cache.
 const autoAttempts = new Set();
+// A late stream finalizer can replace every field used in attemptKey.
+// Keep unsettled sends by slot until success or chat teardown.
+const unsettled = new Map();
+export const rejectedReply = id => unsettled.get(Number(id))?.reply || '';
 const attemptKey = (id, m) => hash(JSON.stringify([id, m.swipe_id ?? 0, m.send_date, m.name, m.is_user, m.mes]));
-export const attemptedAuto = (id, m) => autoAttempts.has(attemptKey(id, m));
-export const clearAttempts = () => autoAttempts.clear();
+export const attemptedAuto = (id, m) => unsettled.has(Number(id)) || autoAttempts.has(attemptKey(id, m));
+export const clearAttempts = () => { autoAttempts.clear(); unsettled.clear(); };
 
 const sourceHashes = new WeakMap();
 /** Prism's marker, only if it still belongs to the message's current text. */
@@ -491,6 +495,20 @@ export function passageBodies(seg, indices) {
     });
 }
 
+// Only join a wrapped line when blank paragraph boundaries isolate it.
+export function unwrapPassage(parts, reply) {
+    const groups = text => text.trim().split(/\r?\n(?:[ \t]*\r?\n)+/).map(p => p.split(/\r?\n/).map(x => x.trim()));
+    const source = groups(parts.join('')), target = groups(reply);
+    if (source.length < 2 || source.length !== target.length) return null;
+    const lines = [];
+    for (const [i, block] of target.entries()) {
+        if (block.length === source[i].length) lines.push(...block);
+        else if (source[i].length === 1 && block.length === 2 && !block.some(x => /^(?:<|\[|#|```)/.test(x))) lines.push(block.join(' '));
+        else return null;
+    }
+    return lines;
+}
+
 export function requestGroups(bodies, targets, passage = S().wholeText) {
     if (passage) return targets.length ? [targets] : [];
     const lim = batchLimits();
@@ -507,7 +525,7 @@ export function requestGroups(bodies, targets, passage = S().wholeText) {
  * @param {boolean} [o.notes] ask for translator's notes (default: the setting)
  * @returns {Promise<{ seg, out: (string|null)[], sent: number, same: number, missing: number }>}
  */
-export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, automatic = false, dispatch, wholeText = S().wholeText, fresh = false, notes = notesOn(), noteLevel = S().noteLevel } = {}) {
+export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, automatic = false, dispatch, onMismatch, wholeText = S().wholeText, fresh = false, notes = notesOn(), noteLevel = S().noteLevel } = {}) {
     const s = S();
     const { seg, bodies, same, targets: eligible } = translationTargets(source, to, only);
     const out = new Array(bodies.length).fill(null);
@@ -551,13 +569,24 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
         if (signal?.aborted) throw cancelledError();
         const ask = async (list, whole = false, retry = false) => {
             const sub = list.map(k => bodies[k]);
+            trace('expected', mesId, sub.length);
             const raw = tidy(await callModel(s, buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies: whole ? passageBodies(seg, list) : sub, passage: whole, notes, noteLevel }), { signal, onSend: () => dispatch?.(retry ? 'retry' : whole ? 'whole' : 'numbered'), withPreset: s.promptMode === 'preset' }));
             // Note lines ("[^1] ...") come after the segments; take them out before reading the tags.
             const { text: reply, notes: noteMap } = extractNotes(raw);
             trace('reply', mesId, reply.split(/\r?\n/).filter(x => x.trim()).length);
             const map = parseNumbered(reply, sub.length);
             if (whole && !map.size) {
-                const lines = reply.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+                let lines = reply.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+                if (lines.length !== sub.length) {
+                    const fixed = lines.length === sub.length + 1 && unwrapPassage(passageBodies(seg, list), reply);
+                    if (fixed && fixed.length === sub.length) {
+                        trace('unwrapped', mesId);
+                        lines = fixed;
+                    } else {
+                        trace('line-mismatch', mesId);
+                        onMismatch?.(raw);
+                    }
+                }
                 if (lines.length === sub.length && (lines.length > 1 || !looksLikeRefusal(reply) || /^[“「『"*]/.test(sub[0]))) {
                     lines.forEach((line, i) => map.set(i + 1, line));
                 }
@@ -646,21 +675,24 @@ async function polishSlots(seg, bodies, pick, { from, to, signal, style, speaker
  * @param {{ redo?: boolean, nuance?: number|string, quiet?: boolean, automatic?: boolean, only?: number[] }} [opt]
  * @returns {Promise<boolean>}
  */
-export async function translateMessage(id, { redo = false, nuance, quiet = false, only, wholeText, automatic = false } = {}) {
+export async function translateMessage(id, { redo = false, nuance, quiet = false, only, wholeText, singleAttempt = false, automatic = false } = {}) {
     id = Number(id);
     const c = ctx();
     const s = S();
     let m = c.chat[id];
     if (!m || m.is_system || !String(m.mes || '').trim()) return false;
     const key = attemptKey(id, m);
-    if (automatic && (autoAttempts.has(key) || jobs.get(id)?.source === m.mes)) {
+    if (automatic && (attemptedAuto(id, m) || jobs.has(id))) {
         trace('duplicate-blocked', id);
         return false;
     }
     trace(automatic ? 'auto-start' : redo ? 'explicit-redo' : 'manual-start', id);
+    const ticket = {};
     const dispatch = phase => {
         trace('send-' + phase, id);
-        if (automatic) {
+        if (automatic || singleAttempt) {
+            unsettled.set(id, ticket);
+            if (unsettled.size > 100) unsettled.delete(unsettled.keys().next().value);
             autoAttempts.add(key);
             if (autoAttempts.size > 100) autoAttempts.delete(autoAttempts.values().next().value);
         }
@@ -684,7 +716,8 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
     try {
         const res = await translateSlots(source, {
             from: storyLangOf(source), to: s.viewLang, nuance: used, speaker: m.name, mesId: id, signal: ctrl.signal,
-            onStep: (d, t) => hooks.onProgress?.(id, d, t), only, automatic, dispatch, wholeText, fresh: redo,
+            onStep: (d, t) => hooks.onProgress?.(id, d, t), only, automatic: automatic || singleAttempt, dispatch, wholeText, fresh: redo,
+            onMismatch: raw => { if (mine()) ticket.reply = raw; },
         });
         const current = ctx().chat[id];
         if (!mine() || ctx().chat !== chat || !current || current.mes !== source || (current.swipe_id ?? 0) !== swipe) {
@@ -711,8 +744,9 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
         const merged = base.map((b, k) => res.out[k] ?? b);
         const partial = !!only && (!isOurs(m) || !!prismOf(m)?.p);
         trace(res.sent ? 'accepted' : 'cache-hit', id, res.sent);
-        const polish = !!s.polish && !automatic;
+        const polish = !!s.polish && !automatic && !singleAttempt;
         storeTranslation(m, assemble(res.seg, merged), { n: 3, style, method: res.method, keepPrev: redo || (!!only && isOurs(m)), partial, kind: polish ? 'draft' : '' });
+        unsettled.delete(id);
         if (polish) {
             // Show the draft at once, then polish it; the draft stays as an older version to compare.
             hooks.onDraft?.(id, automatic);

@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import { registerChat, translateChat, resetAutoQueue } from '../src/chat.js';
 import { S, jobs, hooks, dropTranslation } from '../src/core.js';
 
+import { mock } from 'node:test';
+import { setImmediate as flush } from 'node:timers/promises';
+import { attemptedAuto, rejectedReply, unwrapPassage } from '../src/core.js';
+mock.timers.enable({ apis: ['setTimeout'] });
 const events = {};
 let calls = 0;
 const ctx = {
@@ -21,7 +25,8 @@ Object.assign(S(), { autoTranslate: true, autoGreeting: true, skipSameLang: fals
 registerChat();
 hooks.onProgress = null;
 const wait = async () => {
-    for (let i = 0; i < 100 && jobs.size; i++) await new Promise(r => setTimeout(r, 5));
+    mock.timers.tick(1600);
+    for (let i = 0; i < 100 && jobs.size; i++) await flush();
     assert.equal(jobs.size, 0);
 };
 const greeting = () => {
@@ -55,7 +60,7 @@ assert.equal(calls, 5);
 assert.equal(ctx.chat[3].extra.display_text, '외부');
 
 // Another extension finalizes text or replaces the chat entry before render.
-const settle = async () => { await new Promise(r => setTimeout(r, 350)); await wait(); };
+const settle = wait;
 const addReply = mes => ctx.chat.push({ name: 'B', mes }) - 1;
 const changed = addReply('Initial reply');
 events.MESSAGE_RECEIVED(changed, 'normal');
@@ -128,7 +133,8 @@ ctx.generateRaw = () => new Promise(resolve => { calls++; complete = resolve; })
 const cloneId = addReply('Cloned during streaming');
 events.MESSAGE_RECEIVED(cloneId);
 events.CHARACTER_MESSAGE_RENDERED(cloneId);
-for (let i = 0; !complete && i < 200; i++) await new Promise(r => setTimeout(r, 5));
+mock.timers.tick(1500);
+for (let i = 0; !complete && i < 200; i++) await flush();
 assert.ok(complete);
 ctx.chat[cloneId] = { ...ctx.chat[cloneId] };
 complete('완료된 번역');
@@ -142,7 +148,8 @@ complete = null;
 const otherId = addReply('Another swipe');
 events.MESSAGE_RECEIVED(otherId);
 events.CHARACTER_MESSAGE_RENDERED(otherId);
-for (let i = 0; !complete && i < 200; i++) await new Promise(r => setTimeout(r, 5));
+mock.timers.tick(1500);
+for (let i = 0; !complete && i < 200; i++) await flush();
 assert.ok(complete);
 ctx.chat[otherId] = { ...ctx.chat[otherId], swipe_id: 1 };
 complete('이전 응답');
@@ -156,6 +163,7 @@ ctx.generateRaw = async () => { calls++; return '정상 번역'; };
 S().polish = true;
 events.MESSAGE_RECEIVED(firstId, 'normal');
 events.CHARACTER_MESSAGE_RENDERED(firstId);
+mock.timers.tick(1500);
 ctx.chat[firstId].swipe_id = 0;
 await wait();
 assert.equal(ctx.chat[firstId].extra.display_text, '정상 번역');
@@ -175,3 +183,33 @@ const { report } = await import('../lib/trace.js');
 const log = report();
 assert.ok(log.includes('first-swipe-initialized') && log.includes('auto-retry-blocked') && log.includes('duplicate-blocked'));
 assert.doesNotMatch(log, /정상 번역|Fresh non-streaming|First line/);
+
+// lab.31 trace: 1018 ms between provisional and final receive events.
+const lines = (n, prefix) => Array.from({ length: n }, (_, i) => prefix + i).join('\n');
+const before = calls;
+events.GENERATION_STARTED('normal');
+const late = addReply(lines(162, 'Provisional line '));
+events.GENERATION_ENDED();
+mock.timers.tick(1018);
+assert.equal(jobs.size, 0);
+ctx.chat[late].mes = lines(83, 'Final line ');
+events.MESSAGE_RECEIVED(late);
+ctx.generateRaw = async () => { calls++; return lines(83, '완성된 문장 '); };
+await wait();
+assert.equal(calls, before + 1);
+assert.equal(ctx.chat[late].extra.display_text, lines(83, '완성된 문장 '));
+
+const mismatch = addReply(lines(162, 'Original line '));
+ctx.generateRaw = async () => { calls++; return lines(163, '이전 응답 '); };
+events.MESSAGE_RECEIVED(mismatch);
+await wait();
+ctx.chat[mismatch] = { name: 'B', mes: 'Changed source', send_date: 'later' };
+assert.ok(attemptedAuto(mismatch, ctx.chat[mismatch]));
+events.MESSAGE_RECEIVED(mismatch);
+await wait();
+assert.equal(calls, before + 2);
+assert.equal(rejectedReply(mismatch), lines(163, '이전 응답 '));
+assert.ok(!report().includes('이전 응답'));
+assert.deepEqual(unwrapPassage(['A', '\n\nB'], '하나\n둘\n\n셋'), ['하나 둘', '셋']);
+assert.equal(unwrapPassage(['A', '\nB'], '하나\n둘\n셋'), null);
+mock.timers.reset();
