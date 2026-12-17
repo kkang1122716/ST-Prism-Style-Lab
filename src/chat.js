@@ -11,7 +11,7 @@ import { toMarked, attachNotes, withoutNotes, gatherFootnotes } from '../lib/not
 import {
     ctx, S, esc, methodLabel, jobs, hooks, isOurs, isForeign, isStale, prismOf, currentBodies,
     storeTranslation, dropTranslation, translateMessage, translateSlots, rememberBodies,
-    cancelMessage, cancelAll, rejectedReply, attemptedAuto, releaseAttempt, clearAttempts, saveChatSoon, storyLangOf, getBook, save, autoOn, editRetranslate, chatAuto, setChatAuto, inChat,
+    cancelMessage, cancelAll, rejectedReply, failedBecause, attemptedAuto, releaseAttempt, clearAttempts, saveChatSoon, storyLangOf, getBook, save, autoOn, editRetranslate, chatAuto, setChatAuto, inChat,
 } from './core.js';
 
 /* ------------------------------------------------------------------ */
@@ -338,6 +338,13 @@ async function requestFromUI(id, only) {
         const source = m.mes, swipe = m.swipe_id ?? 0;
         const root = popupSurface('confirm');
         root.append('이미 번역을 요청했어요. 다시 요청하면 비용이 발생할 수 있어요.');
+        const why = failedBecause(id, source);
+        if (why) {
+            const note = document.createElement('div');
+            note.className = 'pz-why';
+            note.textContent = '지난 요청이 적용되지 않은 이유: ' + why;
+            root.append(note);
+        }
         const reply = only ? '' : rejectedReply(id, source);
         if (reply) {
             const preview = document.createElement('textarea');

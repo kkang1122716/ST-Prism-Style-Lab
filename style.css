@@ -797,6 +797,7 @@ dialog.pz-panel.pz-compact { width: min(410px,92vw); height: fit-content; }
 .pz-panel .pz-method select { width: 100%; margin: 0; }
 .pz-panel .pz-pill { background: var(--pz-card); text-align: left; }
 .pz-panel .pz-confirm { font-size: var(--pz-label); line-height: 1.7; }
+.pz-panel .pz-confirm .pz-why { margin-top: 8px; font-size: var(--pz-caption); opacity: .85; }
 .pz-panel .pz-confirm b { font-size: var(--pz-title); }
 #pz_settings .pz-method-summary { font-size: var(--pz-caption); color: var(--pz-muted); }
 #pz_settings .pz-model-link { margin-bottom: 0; }

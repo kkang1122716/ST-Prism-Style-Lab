@@ -251,6 +251,11 @@ const autoAttempts = new Set();
 // Keep unsettled sends by slot until success or chat teardown.
 const unsettled = new Map();
 /** The reply that could not be matched to the message, only while the message still has that text. */
+/** Why the last paid automatic request left no translation, while the message still has that text. */
+export const failedBecause = (id, mes) => {
+    const ticket = unsettled.get(Number(id));
+    return ticket?.why && (mes === undefined || ticket.source === mes) ? ticket.why : '';
+};
 export const rejectedReply = (id, mes) => {
     const ticket = unsettled.get(Number(id));
     return ticket?.reply && (mes === undefined || ticket.source === mes) ? ticket.reply : '';
@@ -836,6 +841,9 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
         const current = ctx().chat[id];
         if (!mine() || ctx().chat !== chat || !current || current.mes !== source || (current.swipe_id ?? 0) !== swipe) {
             trace(!mine() ? 'cancelled' : current?.mes !== source ? 'source-changed' : 'chat-or-swipe-changed', id);
+            ticket.why = !mine() ? '응답이 오기 전에 번역이 취소되거나 새 요청으로 바뀌었어요.'
+                : current?.mes !== source ? '응답이 오는 동안 원문이 바뀌어서 적용하지 않았어요.'
+                : '응답이 오는 동안 채팅이나 스와이프가 바뀌어서 적용하지 않았어요.';
             return false;
         }
         if (swipe === 0 && current.swipe_id === 0 && initialSwipe == null) trace('first-swipe-initialized', id);
@@ -885,6 +893,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
         return true;
     } catch (e) {
         trace(e?.name === 'AbortError' ? 'aborted' : 'error', id);
+        ticket.why = e?.name === 'AbortError' ? '응답을 기다리는 중에 취소됐어요.' : String(e?.message || e);
         if (e?.name === 'AbortError') {
             if (!quiet && !QUIET_ABORT.has(ctrl.signal.reason)) toastr.info('번역을 취소했어요.', 'Prism');
         } else if (!ctrl.signal.aborted) { console.error('[Prism]', e); toastr.error(String(e.message || e), 'Prism 번역 실패'); }
