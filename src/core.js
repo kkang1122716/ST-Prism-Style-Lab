@@ -254,6 +254,8 @@ export const rejectedReply = id => unsettled.get(Number(id))?.reply || '';
 const attemptKey = (id, m) => hash(JSON.stringify([id, m.swipe_id ?? 0, m.send_date, m.name, m.is_user, m.mes]));
 export const attemptedAuto = (id, m) => unsettled.has(Number(id)) || autoAttempts.has(attemptKey(id, m));
 export const clearAttempts = () => { autoAttempts.clear(); unsettled.clear(); };
+/** Forget an automatic send whose source was only a provisional stream, so the final text can be sent once. */
+export const releaseAttempt = id => unsettled.delete(Number(id));
 
 const sourceHashes = new WeakMap();
 /** Prism's marker, only if it still belongs to the message's current text. */

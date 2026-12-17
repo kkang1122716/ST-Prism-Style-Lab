@@ -11,7 +11,7 @@ import { toMarked, attachNotes, withoutNotes, gatherFootnotes } from '../lib/not
 import {
     ctx, S, esc, methodLabel, jobs, hooks, isOurs, isForeign, isStale, prismOf, currentBodies,
     storeTranslation, dropTranslation, translateMessage, translateSlots, rememberBodies,
-    cancelMessage, cancelAll, rejectedReply, attemptedAuto, clearAttempts, saveChatSoon, storyLangOf, getBook, save, autoOn, editRetranslate, chatAuto, setChatAuto, inChat,
+    cancelMessage, cancelAll, rejectedReply, attemptedAuto, releaseAttempt, clearAttempts, saveChatSoon, storyLangOf, getBook, save, autoOn, editRetranslate, chatAuto, setChatAuto, inChat,
 } from './core.js';
 
 /* ------------------------------------------------------------------ */
@@ -1410,6 +1410,11 @@ function wantsAuto(m, type) {
 // A render alone never authorizes translation. Track fresh arrivals by chat and
 // index because other extensions can replace the message before it is drawn.
 const arrivals = new Map();
+// Automatic runs started from GENERATION_ENDED alone: their text may still be provisional.
+const earlyJobs = new Map();
+// GENERATION_ENDED can come well before MESSAGE_RECEIVED (1.0 s and 1.8 s seen, longer for long
+// replies), and the text in between is not final. Wait this long for the real receipt.
+const FALLBACK_WAIT = 8000;
 let newGreeting = false;
 let generation = null;
 const chatKey = () => ctx().chatId ?? ctx().getCurrentChatId?.() ?? ctx().chat;
@@ -1418,6 +1423,7 @@ export function resetAutoQueue() {
     for (const view of presentations.values()) view.stop();
     for (const arrival of arrivals.values()) clearTimeout(arrival.timer);
     arrivals.clear();
+    earlyJobs.clear();
     generation = null;
     newGreeting = false;
 }
@@ -1450,8 +1456,9 @@ function received(id, type, fallback = false) {
     if (generation && !m.is_user && !m.is_system) generation.received = true;
     clearTimeout(arrivals.get(id)?.timer);
     arrivals.delete(id);
+    if (!fallback) supersedeEarly(id, m);
     if (!wantsAuto(m, type) && !isStale(m)) { trace('auto-disabled-or-excluded', id); return; }
-    const arrival = { key: chatKey(), type, user: !!m.is_user };
+    const arrival = { key: chatKey(), type, user: !!m.is_user, fallback: fallback === true };
     arrivals.set(id, arrival);
     // Some hosts render first, or skip a second render after streaming.
     settleArrival(id, type);
@@ -1469,7 +1476,18 @@ function settleArrival(id, type) {
             return settleArrival(id, type);
         }
         consumeArrival(id, type);
-    }, arrival.user ? 200 : 1500);
+    }, arrival.user ? 200 : arrival.fallback ? FALLBACK_WAIT : 1500);
+}
+
+// The real receipt arrived while a run started from the provisional text is still going.
+// That run can only end as "source changed", so replace it instead of blocking the final text.
+function supersedeEarly(id, m) {
+    const early = earlyJobs.get(id);
+    earlyJobs.delete(id);
+    if (!early || early.source === m.mes || isOurs(m)) return;
+    trace('early-superseded', id);
+    if (jobs.get(id) === early) cancelMessage(id, 'superseded');
+    releaseAttempt(id);                              // also after the early run failed on its own
 }
 
 function onRendered(id, type) {
@@ -1509,7 +1527,9 @@ function consumeArrival(id, type) {
             return;
         }
     }
-    if (wantsAuto(m, type)) translateMessage(id, { quiet: true, automatic: true });
+    if (!wantsAuto(m, type)) return;
+    translateMessage(id, { quiet: true, automatic: true });
+    if (arrival.fallback && jobs.has(id)) earlyJobs.set(id, jobs.get(id));
 }
 
 function onUpdated(id) {
