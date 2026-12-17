@@ -1,3 +1,4 @@
+import { trace } from '../lib/trace.js';
 import { directionalTerms } from '../lib/book-terms.js';
 import { taskRules } from '../lib/directive.js';
 import { legacy, resolveStyle, library } from '../lib/styles.js';
@@ -243,6 +244,12 @@ export function cancelMessage(id, reason = 'user') {
 export function cancelAll(reason = 'user') {
     for (const id of [...jobs.keys()]) cancelMessage(id, reason);
 }
+
+// Bound duplicate protection to recent responses in the active chat, even without the translation cache.
+const autoAttempts = new Set();
+const attemptKey = (id, m) => hash(JSON.stringify([id, m.swipe_id ?? 0, m.send_date, m.name, m.is_user, m.mes]));
+export const attemptedAuto = (id, m) => autoAttempts.has(attemptKey(id, m));
+export const clearAttempts = () => autoAttempts.clear();
 
 const sourceHashes = new WeakMap();
 /** Prism's marker, only if it still belongs to the message's current text. */
@@ -500,7 +507,7 @@ export function requestGroups(bodies, targets, passage = S().wholeText) {
  * @param {boolean} [o.notes] ask for translator's notes (default: the setting)
  * @returns {Promise<{ seg, out: (string|null)[], sent: number, same: number, missing: number }>}
  */
-export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, wholeText = S().wholeText, fresh = false, notes = notesOn(), noteLevel = S().noteLevel } = {}) {
+export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, automatic = false, dispatch, wholeText = S().wholeText, fresh = false, notes = notesOn(), noteLevel = S().noteLevel } = {}) {
     const s = S();
     const { seg, bodies, same, targets: eligible } = translationTargets(source, to, only);
     const out = new Array(bodies.length).fill(null);
@@ -542,11 +549,12 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
     onStep?.(0, groups.length);
     await Promise.all(groups.map(idx => withSlot(async () => {
         if (signal?.aborted) throw cancelledError();
-        const ask = async (list, whole = false) => {
+        const ask = async (list, whole = false, retry = false) => {
             const sub = list.map(k => bodies[k]);
-            const raw = tidy(await callModel(s, buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies: whole ? passageBodies(seg, list) : sub, passage: whole, notes, noteLevel }), { signal, withPreset: s.promptMode === 'preset' }));
+            const raw = tidy(await callModel(s, buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies: whole ? passageBodies(seg, list) : sub, passage: whole, notes, noteLevel }), { signal, onSend: () => dispatch?.(retry ? 'retry' : whole ? 'whole' : 'numbered'), withPreset: s.promptMode === 'preset' }));
             // Note lines ("[^1] ...") come after the segments; take them out before reading the tags.
             const { text: reply, notes: noteMap } = extractNotes(raw);
+            trace('reply', mesId, reply.split(/\r?\n/).filter(x => x.trim()).length);
             const map = parseNumbered(reply, sub.length);
             if (whole && !map.size) {
                 const lines = reply.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
@@ -566,14 +574,18 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
         };
         await ask(idx, passage);
         const missing = idx.filter(k => !out[k]);
-        if (missing.length) {
+        if (missing.length) trace(automatic ? 'auto-retry-blocked' : 'missing', mesId, missing.length);
+        if (missing.length && !automatic) {
             if (passage) method = 'retry';
-            for (const group of requestGroups(bodies, missing, false)) await ask(group);
+            for (const group of requestGroups(bodies, missing, false)) await ask(group, false, true);
         }
         onStep?.(++done, groups.length);
     })));
 
     const sent = groups.flat();
+    if (automatic && sent.length && sent.every(k => !out[k])) {
+        throw new Error('번역 응답을 원문과 맞출 수 없어 추가 요청을 막았어요. 모델 연결에서 진단 기록을 확인하세요.');
+    }
     if (sent.length && sent.every(k => !out[k]) && refusal) {
         throw new Error(`모델이 번역 대신 다른 답을 보냈어요: “${refusal.replace(/\s+/g, ' ').slice(0, 80)}…” `
             + '거절이라면 설정 → 프롬프트에서 “내 프리셋도 함께”를 켜거나 다른 모델을 써 보세요.');
@@ -595,7 +607,7 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
  * @param {boolean[]} pick which lines to polish
  * @returns {Promise<{ bodies: string[], changed: number }>}
  */
-async function polishSlots(seg, bodies, pick, { from, to, signal, style, speaker }) {
+async function polishSlots(seg, bodies, pick, { from, to, signal, style, speaker, dispatch }) {
     const s = S();
     const out = bodies.slice();
     const items = seg.slots.map((slot, k) => ({ k, source: slot.body, ...toMarked(bodies[k]) })).filter(x => pick[x.k]);
@@ -609,7 +621,7 @@ async function polishSlots(seg, bodies, pick, { from, to, signal, style, speaker
         if (signal?.aborted) throw cancelledError();
         const sub = idx.map(i => items[i]);
         const user = buildPolishUser(sub.map((it, j) => ({ id: j + 1, source: it.source, draft: it.text })));
-        const reply = tidy(await callModel(s, [{ role: 'system', content: system }, { role: 'user', content: user }], { signal }));
+        const reply = tidy(await callModel(s, [{ role: 'system', content: system }, { role: 'user', content: user }], { signal, onSend: () => dispatch('polish') }));
         const map = parseNumbered(reply, 0);
         sub.forEach((it, j) => {
             let v = map.get(j + 1);
@@ -640,6 +652,19 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
     const s = S();
     let m = c.chat[id];
     if (!m || m.is_system || !String(m.mes || '').trim()) return false;
+    const key = attemptKey(id, m);
+    if (automatic && (autoAttempts.has(key) || jobs.get(id)?.source === m.mes)) {
+        trace('duplicate-blocked', id);
+        return false;
+    }
+    trace(automatic ? 'auto-start' : redo ? 'explicit-redo' : 'manual-start', id);
+    const dispatch = phase => {
+        trace('send-' + phase, id);
+        if (automatic) {
+            autoAttempts.add(key);
+            if (autoAttempts.size > 100) autoAttempts.delete(autoAttempts.values().next().value);
+        }
+    };
     // A newer request replaces the running one (to cancel, use cancelMessage).
     cancelMessage(id, 'superseded');
 
@@ -648,7 +673,8 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
     const style = { name: used.name, key: hash(used.text) };
     const ctrl = new AbortController();
     const chat = c.chat;
-    const swipe = m.swipe_id;
+    const initialSwipe = m.swipe_id;
+    const swipe = initialSwipe ?? 0;
     const identity = [m.name, m.is_user, m.send_date];
     ctrl.source = source;
     jobs.set(id, ctrl);
@@ -658,10 +684,14 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
     try {
         const res = await translateSlots(source, {
             from: storyLangOf(source), to: s.viewLang, nuance: used, speaker: m.name, mesId: id, signal: ctrl.signal,
-            onStep: (d, t) => hooks.onProgress?.(id, d, t), only, wholeText, fresh: redo,
+            onStep: (d, t) => hooks.onProgress?.(id, d, t), only, automatic, dispatch, wholeText, fresh: redo,
         });
         const current = ctx().chat[id];
-        if (!mine() || ctx().chat !== chat || !current || current.mes !== source || current.swipe_id !== swipe) return false;
+        if (!mine() || ctx().chat !== chat || !current || current.mes !== source || (current.swipe_id ?? 0) !== swipe) {
+            trace(!mine() ? 'cancelled' : current?.mes !== source ? 'source-changed' : 'chat-or-swipe-changed', id);
+            return false;
+        }
+        if (swipe === 0 && current.swipe_id === 0 && initialSwipe == null) trace('first-swipe-initialized', id);
         // Stream finalizers can clone the entry while the translator is waiting.
         if (current !== m) {
             if (!automatic || current.is_system || current.extra?.display_text ||
@@ -669,6 +699,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
             m = current;
         }
         if (!res.seg.slots.length || res.out.every(x => !x)) {
+            trace(res.same ? 'skip-language' : 'no-translatable-text', id);
             if (!quiet) {
                 if (res.same) toastr.info('이미 보는 언어로 쓰여 있어서 번역하지 않았어요.', 'Prism');
                 else if (res.seg.slots.every(fixedStatus)) toastr.info('번역할 문장이 없어요.', 'Prism');
@@ -679,20 +710,22 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
         const base = only && isOurs(m) ? currentBodies(m, res.seg) : res.seg.slots.map(x => x.body);
         const merged = base.map((b, k) => res.out[k] ?? b);
         const partial = !!only && (!isOurs(m) || !!prismOf(m)?.p);
-        const polish = !!s.polish;
+        trace(res.sent ? 'accepted' : 'cache-hit', id, res.sent);
+        const polish = !!s.polish && !automatic;
         storeTranslation(m, assemble(res.seg, merged), { n: 3, style, method: res.method, keepPrev: redo || (!!only && isOurs(m)), partial, kind: polish ? 'draft' : '' });
         if (polish) {
             // Show the draft at once, then polish it; the draft stays as an older version to compare.
             hooks.onDraft?.(id, automatic);
             await saveChatSoon();
             const fixed = await polishSlots(res.seg, merged, res.out.map((x, k) => !!x && x !== res.seg.slots[k].body), {
-                from: storyLangOf(source), to: s.viewLang, signal: ctrl.signal, style: used, speaker: m.name,
+                from: storyLangOf(source), to: s.viewLang, signal: ctrl.signal, style: used, speaker: m.name, dispatch,
             }).catch(e => { if (e?.name === 'AbortError') throw e; console.warn('[Prism] polish', e); return null; });
             if (!mine() || c.chat[id] !== m || m.mes !== source) return false;
             if (fixed?.changed) storeTranslation(m, assemble(res.seg, fixed.bodies), { n: 3, style, method: res.method, keepPrev: true, partial, kind: 'polished', minKeep: 1 });
             if (!quiet && fixed) toastr.info(fixed.changed ? `${fixed.changed}개 문단을 다듬었어요. 번역본 모아보기에서 초벌과 비교할 수 있어요.` : '다듬을 곳이 없었어요.', 'Prism', { timeOut: 4000 });
             if (!fixed && !quiet) toastr.warning('다듬기 요청이 실패해서 초벌을 그대로 두었어요.', 'Prism');
         }
+        trace('display-stored', id);
         hooks.onDone?.(id, automatic);
         await saveChatSoon();
         if (res.missing) toastr.warning(`${res.missing}개 문단은 번역 결과가 없어 원문을 그대로 두었어요.`, 'Prism');
@@ -703,6 +736,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
         if (short.length) toastr.info(`${short.length}개 문단이 원문보다 많이 짧아요. 왼쪽에 줄이 그어진 문단을 눌러 원문과 비교해 보세요.`, 'Prism', { timeOut: 7000 });
         return true;
     } catch (e) {
+        trace(e?.name === 'AbortError' ? 'aborted' : 'error', id);
         if (e?.name === 'AbortError') {
             if (!quiet && !QUIET_ABORT.has(ctrl.signal.reason)) toastr.info('번역을 취소했어요.', 'Prism');
         } else if (!ctrl.signal.aborted) { console.error('[Prism]', e); toastr.error(String(e.message || e), 'Prism 번역 실패'); }

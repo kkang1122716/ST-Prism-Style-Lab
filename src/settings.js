@@ -1,3 +1,4 @@
+import { report } from '../lib/trace.js';
 import { rolePriorities, taskBody } from '../lib/directive.js';
 import { popupSurface, confirmPanel, showPanel } from './surface.js';
 import { renderStyles } from './styles.js';
@@ -158,7 +159,7 @@ function html() {
         <label class="pz-field pz-inline-field"><span>참고할 메시지 수</span><input class="text_pole" type="number" min="1" max="10" data-k="contextCount" data-type="number"></label>
         ${tog('notes', '역주 달기', '낯선 용어·말장난·고사·옛 직함이나 복식처럼 찾아봐야 알 말에 붙여요. 화면에만 보이고 대화 모델에는 가지 않아요')}
         ${notePicker('pz_notes_style')}
-        ${tog('polish', '다듬기 단계 <em class="pz-exp">실험</em>', '원문과 초벌을 다시 보내 주어가 뒤바뀌거나 어감·호칭이 달라진 곳과 어색한 표현을 고쳐요. 추가 요청으로 시간과 비용이 더 들어요. 번역본 모아보기에서 초벌과 비교할 수 있어요')}
+        ${tog('polish', '다듬기 단계 <em class="pz-exp">실험</em>', '수동 번역에서만 원문과 초벌을 다시 보내 주어가 뒤바뀌거나 어감·호칭이 달라진 곳과 어색한 표현을 고쳐요. 추가 요청으로 시간과 비용이 더 들어요. 번역본 모아보기에서 초벌과 비교할 수 있어요')}
         ${tog('classicRead', '고전 구절은 한자음으로', '修身齊家治國平天下 같은 성어·경구·시구를 풀어 쓰지 않고 “수신제가치국평천하”처럼 읽어 주고, 뜻은 역주로 달아요(역주가 꺼져 있으면 괄호로)')}
         <div class="pz-sub">역주 위치</div>
         ${seg('notePlace', 'pz_noteplace', [['end', '메시지 끝에 모아 보기', 'fa-list-ol'], ['line', '그 문단 바로 아래', 'fa-arrow-turn-down']])}
@@ -233,6 +234,7 @@ function html() {
           <label class="pz-field"><span>최대 응답 토큰</span><input class="text_pole" type="number" min="256" step="256" data-k="maxTokens" data-type="number"></label>
           <label class="pz-field"><span>동시 요청</span><input class="text_pole" type="number" min="1" max="6" data-k="concurrency" data-type="number"></label>
         </div>
+        <button type="button" class="menu_button pz-wide" id="pz_diagnostics">번역 진단 기록 보기 · 무료</button>
         <button class="menu_button pz-wide" id="pz_test"><i class="fa-solid fa-plug"></i> 연결 테스트</button>
       `))}
 
@@ -353,8 +355,8 @@ function derived() {
     $('#pz_settings [data-k="contextCount"]').closest('.pz-field').toggle(!!s.contextOn);
     $('#pz_settings [data-k=batchChars]').closest('.pz-field').toggle(!s.wholeText);
     const whole = Number(s.batchChars) === 0;
-    $('#pz_batch_note').toggleClass('warn', !s.wholeText && whole).text(s.wholeText ? '문단이 맞지 않으면 번호를 붙여 한 번 더 요청해요. 추가 비용이 들 수 있어요.' : whole
-        ? '긴 메시지도 한 번에 보내요. 답이 “최대 응답 토큰”에 걸리면 뒤쪽이 잘려서 그 줄들만 다시 요청해요. 긴 메시지를 자주 번역한다면 최대 응답 토큰을 넉넉히(예: 8000 이상) 올려 두세요.'
+    $('#pz_batch_note').toggleClass('warn', !s.wholeText && whole).text(s.wholeText ? '자동 번역은 누락이 있어도 추가 호출하지 않아요. 수동 번역은 번호를 붙여 다시 요청할 수 있어요.' : whole
+        ? '긴 메시지도 한 번에 보내요. 답이 “최대 응답 토큰”에 걸리면 뒤쪽이 잘려서 수동 번역에서만 누락된 줄을 다시 요청해요. 긴 메시지를 자주 번역한다면 최대 응답 토큰을 넉넉히(예: 8000 이상) 올려 두세요.'
         : '글자 수나 줄 수가 한도를 넘으면 나눠 보내요. 지침 탭의 전송 내용 미리보기에서 예상 횟수를 확인하세요.');
     $('#pz_pm_note').text(s.promptMode === 'preset'
         ? '채팅 완성(Chat Completion) 프리셋에서 켜 둔 프롬프트(메인·탈옥·커스텀 등)를 번역 프롬프트 앞에 붙여요. 채팅 기록·캐릭터 카드는 보내지 않아요.'
@@ -587,6 +589,25 @@ export function mountSettings() {
 
     $('#pz_chat_all').on('click', () => translateChat());
     $('#pz_profile_reload').on('click', fillProfiles);
+    $('#pz_diagnostics').on('click', () => {
+        const root = popupSurface('diagnostics');
+        const log = report();
+        const data = JSON.parse(log);
+        root.innerHTML = `<b>번역 진단 · 요청 전송 ${data.translationDispatches}회</b>
+            <small>페이지를 연 뒤 메시지 번역에서 보낸 요청 수예요. 실제 청구 횟수는 제공사에서 확인하세요. 최근 200건만 표시하며 새로고침하면 사라져요.</small>
+            <button type="button" class="menu_button pz-wide">진단 JSON 저장</button>
+            <pre class="pz-fixed-text"></pre>`;
+        root.querySelector('pre').textContent = data.events.slice().reverse().map(x =>
+            `${(x.ms / 1000).toFixed(1)}s  #${x.message ?? '-'}  ${x.event} ${x.count ?? ''}`).join('\n');
+        root.querySelector('button').onclick = () => {
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(new Blob([log], { type: 'application/json' }));
+            a.download = 'Prism-diagnostics.json';
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+        };
+        return showPanel(ctx(), root, { okButton: '닫기' });
+    });
     $('#pz_test').on('click', async function () {
         const btn = $(this).prop('disabled', true);
         try {
