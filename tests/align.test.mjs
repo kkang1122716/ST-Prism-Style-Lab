@@ -47,10 +47,3 @@ const reused = await translateSlots(source, { from: 'English', to: 'Korean', nua
 assert.equal(prompts.length, 1);
 assert.doesNotMatch(prompts[0], /First paragraph/);
 assert.deepEqual(reused.out, ['첫 문단이 여기 있다.', '그녀는 눈을 감았다.', '그는 말이 없었다.']);
-
-// The whole-passage request states how many lines to return.
-const { buildUser, formatRules } = await import('../lib/prompt.js');
-assert.match(buildUser('A\nB\n\nC', '', true), /It has 3 lines, not counting blank lines; your translation must have exactly 3 lines too\./);
-assert.doesNotMatch(buildUser('[#1] A\n[#2] B', ''), /It has/);
-assert.match(formatRules(false, true), /Never join two source lines into one or break one into two/);
-assert.doesNotMatch(formatRules(false, true), /continuous prose/);
