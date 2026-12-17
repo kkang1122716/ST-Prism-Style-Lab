@@ -1,4 +1,4 @@
-import { report } from '../lib/trace.js';
+import { renderActivity } from './activity.js';
 import { rolePriorities, taskBody } from '../lib/directive.js';
 import { popupSurface, confirmPanel, showPanel } from './surface.js';
 import { renderStyles } from './styles.js';
@@ -234,7 +234,7 @@ function html() {
           <label class="pz-field"><span>최대 응답 토큰</span><input class="text_pole" type="number" min="256" step="256" data-k="maxTokens" data-type="number"></label>
           <label class="pz-field"><span>동시 요청</span><input class="text_pole" type="number" min="1" max="6" data-k="concurrency" data-type="number"></label>
         </div>
-        <button type="button" class="menu_button pz-wide" id="pz_diagnostics">번역 진단 기록 보기 · 무료</button>
+        <button type="button" class="menu_button pz-wide" id="pz_diagnostics">번역 작업 기록 보기 · 무료</button>
         <button class="menu_button pz-wide" id="pz_test"><i class="fa-solid fa-plug"></i> 연결 테스트</button>
       `))}
 
@@ -589,24 +589,14 @@ export function mountSettings() {
 
     $('#pz_chat_all').on('click', () => translateChat());
     $('#pz_profile_reload').on('click', fillProfiles);
-    $('#pz_diagnostics').on('click', () => {
+    $('#pz_diagnostics').on('click', async () => {
         const root = popupSurface('diagnostics');
-        const log = report();
-        const data = JSON.parse(log);
-        root.innerHTML = `<b>번역 진단 · 요청 전송 ${data.translationDispatches}회</b>
-            <small>페이지를 연 뒤 메시지 번역에서 보낸 요청 수예요. 실제 청구 횟수는 제공사에서 확인하세요. 최근 200건만 표시하며 새로고침하면 사라져요.</small>
-            <button type="button" class="menu_button pz-wide">진단 JSON 저장</button>
-            <pre class="pz-fixed-text"></pre>`;
-        root.querySelector('pre').textContent = data.events.slice().reverse().map(x =>
-            `${(x.ms / 1000).toFixed(1)}s  #${x.message ?? '-'}  ${x.event} ${x.count ?? ''}`).join('\n');
-        root.querySelector('button').onclick = () => {
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(new Blob([log], { type: 'application/json' }));
-            a.download = 'Prism-diagnostics.json';
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(a.href), 30000);
-        };
-        return showPanel(ctx(), root, { okButton: '닫기' });
+        const draw = renderActivity(root);
+        let queued = 0;
+        const live = () => { if (!queued) queued = setTimeout(() => { queued = 0; draw(); }, 300); };
+        document.addEventListener('prism:trace', live);
+        try { return await showPanel(ctx(), root, { okButton: '닫기' }); }
+        finally { document.removeEventListener('prism:trace', live); clearTimeout(queued); }
     });
     $('#pz_test').on('click', async function () {
         const btn = $(this).prop('disabled', true);

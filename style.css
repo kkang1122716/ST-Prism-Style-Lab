@@ -821,3 +821,14 @@ dialog.pz-panel.pz-compact { width: min(410px,92vw); height: fit-content; }
 }
 #pz_launcher #pz_launch { min-height: 42px; border-radius: 12px; }
 #pz_launcher .pz-logo { width: 24px; height: 24px; flex: none; }
+
+/* 번역 작업 기록 */
+.pz-pop.pz-diagnostics { display: flex; flex-direction: column; gap: 8px; }
+.pz-activity-now { display: flex; flex-direction: column; gap: 6px; font-size: var(--pz-label); }
+.pz-activity-row { padding: 8px 10px; border-radius: 8px; background: var(--pz-soft); border-left: 4px solid transparent; line-height: 1.6; }
+.pz-activity-row.pz-ok { border-left-color: #3a9d5d; }
+.pz-activity-row.pz-bad { border-left-color: #d0573f; }
+.pz-activity-row.pz-busy { border-left-color: #d4a017; }
+.pz-activity-row.pz-idle { border-left-color: #8a8a8a; }
+.pz-activity-log ol { margin: 6px 0 0; padding-left: 0; list-style: none; max-height: 40vh; overflow-y: auto; font-size: var(--pz-caption); line-height: 1.6; }
+.pz-activity-log li { padding: 2px 0; border-bottom: 1px solid var(--pz-soft); }
