@@ -42,3 +42,10 @@ assert.deepEqual(supplementTimeNotes(['一刻'], ['일각'], true), ['일각']);
 const existing = '축시<sup>[1]</sup>다.<br><small>[1] 모델의 설명</small>';
 assert.deepEqual(supplementTimeNotes(['丑时'], [existing], true), [existing]);
 assert.deepEqual(supplementTimeNotes(['丑时'], ['<v n="축시">안녕</v>'], true), ['<v n="축시">안녕</v>']);
+
+const terms = supplementTimeNotes(['子時，掌门人运起轻功。', '酉时县令见了捕快。', '隐者'], ['자시에 장문인이 경공을 펼쳤다.', '유시에 현령이 포쾌를 만났다.', '은자'], false);
+assert.match(terms[0], /밤 11시.*문파.*무공/);
+assert.match(terms[1], /오후 5시부터 7시.*지방관.*범인/);
+assert.equal(terms[2], '은자');
+assert.deepEqual(supplementTimeNotes(['丹田','丹田'], ['단전','단전'], false)[1], '단전');
+assert.match(supplementTimeNotes(['丹田','丹田'], ['단전','단전'], true)[1], /丹田/);

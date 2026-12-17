@@ -51,7 +51,7 @@ export function decorate(id, node = null) {
         return parsed;
     };
     showDialogueSources(box, m, pairDialogue, read);
-    if (notePlace !== 'line') gatherFootnotes(box);
+    gatherFootnotes(box, notePlace === 'line');
     decorations.set(box, { first: box.firstChild, message: p, pairDialogue, notePlace, display: m.extra.display_text });
     markLength(read, p?.s, box, 'pz-short', '원문보다 많이 짧아요. 빠진 내용이 있는지 비교해 보세요.');
     markLength(read, p?.long, box, 'pz-expanded', '번역이 유난히 길어요. 원문에 없는 묘사가 생겼는지 비교해 보세요.');
