@@ -413,13 +413,20 @@ function contextFor(id) {
  */
 export function buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies, passage = false, notes = notesOn(), noteLevel = S().noteLevel }) {
     const s = S();
+    const context = contextFor(mesId);
     const system = buildSystem({
         settings: s, sourceLang: from, targetLang: to, nuance, book: getBook(), text: source, speaker,
-        context: contextFor(mesId), notes, passage, noteLevel,
+        context, notes, passage, noteLevel,
     });
     const msgs = s.promptMode === 'preset' ? presetMessages(ctx()) : [];
+    const presetChars = msgs.reduce((n, x) => n + x.content.length, 0);
     msgs.push({ role: 'system', content: system });
     msgs.push({ role: 'user', content: buildUser(passage ? batchBodies.join('') : numbered(batchBodies), speaker, passage) });
+    // Sizes only, so two requests for the same message can be compared in the diagnostics.
+    trace('prompt-chars', mesId, msgs.reduce((n, x) => n + x.content.length, 0));
+    trace('prompt-reference', mesId, context.length);
+    trace('prompt-reference-chars', mesId, context.reduce((n, x) => n + x.src.length + x.dst.length, 0));
+    if (presetChars) trace('prompt-preset-chars', mesId, presetChars);
     return msgs;
 }
 
