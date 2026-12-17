@@ -250,7 +250,11 @@ const autoAttempts = new Set();
 // A late stream finalizer can replace every field used in attemptKey.
 // Keep unsettled sends by slot until success or chat teardown.
 const unsettled = new Map();
-export const rejectedReply = id => unsettled.get(Number(id))?.reply || '';
+/** The reply that could not be matched to the message, only while the message still has that text. */
+export const rejectedReply = (id, mes) => {
+    const ticket = unsettled.get(Number(id));
+    return ticket?.reply && (mes === undefined || ticket.source === mes) ? ticket.reply : '';
+};
 const attemptKey = (id, m) => hash(JSON.stringify([id, m.swipe_id ?? 0, m.send_date, m.name, m.is_user, m.mes]));
 export const attemptedAuto = (id, m) => unsettled.has(Number(id)) || autoAttempts.has(attemptKey(id, m));
 export const clearAttempts = () => { autoAttempts.clear(); unsettled.clear(); };
@@ -511,6 +515,102 @@ export function unwrapPassage(parts, reply) {
     return lines;
 }
 
+// When a whole-passage reply has a different line count, keep the paragraphs that can be paired
+// with confidence and leave the rest empty, so only those lines are requested again.
+// Blank lines split both texts into paragraphs. A paragraph is kept when its line count matches
+// (or one line was wrapped onto two), its length fits the reply's overall ratio, and, if a
+// paragraph was added or dropped, no other placement scores nearly as well.
+function lineShape(t) {
+    const key = t.match(/^([A-Za-z][A-Za-z _-]{0,24})\s*[:：]/);
+    if (key) return 'k:' + key[1].trim().toLowerCase();
+    const tag = t.match(/^<\s*\/?\s*([A-Za-z][\w-]*)/);
+    if (tag) return 't:' + tag[1].toLowerCase();
+    if (/^[“"「『‘'«〈《]/.test(t)) return 'q';
+    if (/^[*_]/.test(t)) return 'm';
+    if (/^\[/.test(t)) return 'b';
+    if (/^#/.test(t)) return 'h';
+    if (/^[-•·]\s/.test(t)) return 'l';
+    if (/^```/.test(t)) return 'c';
+    return 'p';
+}
+const visibleSize = t => [...String(t).replace(/\s+/g, '')].length;
+
+// Pair a with b in order. Returns, for each item of a, the index in b or -1.
+// A pair is kept only when every other placement of that item scores at least `margin` lower.
+function pairInOrder(a, b, score, skip = -2.5, margin = 1.5) {
+    const n = a.length, k = b.length;
+    const grid = () => Array.from({ length: n + 1 }, () => new Array(k + 1).fill(-Infinity));
+    const F = grid(), B = grid();
+    F[0][0] = 0;
+    for (let i = 0; i <= n; i++) for (let j = 0; j <= k; j++) {
+        const f = F[i][j];
+        if (f === -Infinity) continue;
+        if (i < n) F[i + 1][j] = Math.max(F[i + 1][j], f + skip);
+        if (j < k) F[i][j + 1] = Math.max(F[i][j + 1], f + skip);
+        if (i < n && j < k) F[i + 1][j + 1] = Math.max(F[i + 1][j + 1], f + score(i, j));
+    }
+    B[n][k] = 0;
+    for (let i = n; i >= 0; i--) for (let j = k; j >= 0; j--) {
+        if (i === n && j === k) continue;
+        let v = -Infinity;
+        if (i < n) v = Math.max(v, skip + B[i + 1][j]);
+        if (j < k) v = Math.max(v, skip + B[i][j + 1]);
+        if (i < n && j < k) v = Math.max(v, score(i, j) + B[i + 1][j + 1]);
+        B[i][j] = v;
+    }
+    return a.map((_, i) => {
+        const options = [];
+        for (let j = 0; j <= k; j++) {
+            if (F[i][j] === -Infinity) continue;
+            options.push({ v: F[i][j] + skip + B[i + 1][j], at: -1 });
+            if (j < k) options.push({ v: F[i][j] + score(i, j) + B[i + 1][j + 1], at: j });
+        }
+        options.sort((x, y) => y.v - x.v);
+        const best = options[0];
+        if (!best || best.at < 0) return -1;
+        const rival = options.find(o => o.at !== best.at);
+        return !rival || best.v - rival.v >= margin ? best.at : -1;
+    });
+}
+
+export function alignPassage(parts, reply) {
+    const result = new Array(parts.length).fill(null);
+    const src = [];
+    parts.forEach((p, i) => {
+        const lead = p.match(/^\n*/)[0].length;
+        if (!src.length || lead >= 2) src.push([]);
+        src.at(-1).push({ i, text: p.slice(lead).trim() });
+    });
+    if (src.some(block => block.some(x => !x.text || x.text.includes('\n')))) return result;
+    const tgt = String(reply).trim().split(/\r?\n(?:[ \t]*\r?\n)+/).map(b => b.split(/\r?\n/).map(x => x.trim()).filter(Boolean)).filter(b => b.length);
+    if (!src.length || !tgt.length) return result;
+    const total = list => list.reduce((a, block) => a + block.reduce((c, x) => c + visibleSize(x.text ?? x), 0), 0);
+    const ratio = Math.max(0.05, total(tgt) / Math.max(1, total(src)));
+    const fit = (s, t) => {
+        const lines = s.length === t.length ? t
+            : s.length === 1 && t.length === 2 && t.every(x => lineShape(x) === 'p' || x === t[0]) ? [t.join(' ')] : null;
+        if (!lines) return null;
+        const want = ratio * visibleSize(s.map(x => x.text).join('')), got = visibleSize(lines.join(''));
+        const drift = Math.abs(Math.log((got + 4) / (want + 4)));
+        if (drift > Math.log(2)) return null;
+        const off = (x, j) => Math.abs(Math.log((visibleSize(x) + 4) / (ratio * visibleSize(s[j].text) + 4))) > Math.log(2.5);
+        if (lines.some((x, j) => lineShape(x) !== lineShape(s[j].text) || off(x, j))) return null;
+        return { lines, drift };
+    };
+    const score = (i, j) => {
+        const f = fit(src[i], tgt[j]);
+        if (f) return 3 - 3 * f.drift;
+        const lengths = Math.abs(Math.log((visibleSize(tgt[j].join('')) + 4) / (ratio * visibleSize(src[i].map(x => x.text).join('')) + 4)));
+        return -1 - 3 * lengths;                  // still a likely partner, but its lines cannot be used
+    };
+    const paired = src.length === tgt.length ? src.map((_, i) => i) : pairInOrder(src, tgt, score);
+    paired.forEach((j, i) => {
+        const f = j >= 0 && fit(src[i], tgt[j]);
+        if (f) src[i].forEach((x, n) => { result[x.i] = f.lines[n]; });
+    });
+    return result;
+}
+
 export function requestGroups(bodies, targets, passage = S().wholeText) {
     if (passage) return targets.length ? [targets] : [];
     const lim = batchLimits();
@@ -527,7 +627,7 @@ export function requestGroups(bodies, targets, passage = S().wholeText) {
  * @param {boolean} [o.notes] ask for translator's notes (default: the setting)
  * @returns {Promise<{ seg, out: (string|null)[], sent: number, same: number, missing: number }>}
  */
-export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, automatic = false, dispatch, onMismatch, wholeText = S().wholeText, fresh = false, notes = notesOn(), noteLevel = S().noteLevel } = {}) {
+export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, automatic = false, dispatch, onMismatch, wholeText = S().wholeText, fresh = false, notes = notesOn(), noteLevel = S().noteLevel, reuse = null } = {}) {
     const s = S();
     const { seg, bodies, same, targets: eligible } = translationTargets(source, to, only);
     const out = new Array(bodies.length).fill(null);
@@ -572,7 +672,7 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
         const ask = async (list, whole = false, retry = false) => {
             const sub = list.map(k => bodies[k]);
             trace('expected', mesId, sub.length);
-            const raw = tidy(await callModel(s, buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies: whole ? passageBodies(seg, list) : sub, passage: whole, notes, noteLevel }), { signal, onSend: () => dispatch?.(retry ? 'retry' : whole ? 'whole' : 'numbered'), withPreset: s.promptMode === 'preset' }));
+            const raw = whole && reuse != null && !retry ? tidy(reuse) : tidy(await callModel(s, buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies: whole ? passageBodies(seg, list) : sub, passage: whole, notes, noteLevel }), { signal, onSend: () => dispatch?.(retry ? 'retry' : whole ? 'whole' : 'numbered'), withPreset: s.promptMode === 'preset' }));
             // Note lines ("[^1] ...") come after the segments; take them out before reading the tags.
             const { text: reply, notes: noteMap } = extractNotes(raw);
             trace('reply', mesId, reply.split(/\r?\n/).filter(x => x.trim()).length);
@@ -587,6 +687,14 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
                     } else {
                         trace('line-mismatch', mesId);
                         onMismatch?.(raw);
+                        // Keep the paragraphs that still line up; only the others are requested again.
+                        const aligned = alignPassage(passageBodies(seg, list), reply);
+                        const kept = aligned.filter(Boolean).length;
+                        if (kept) {
+                            trace('aligned', mesId, kept);
+                            aligned.forEach((line, i) => { if (line) map.set(i + 1, line); });
+                            recovered = true;
+                        }
                     }
                 }
                 if (lines.length === sub.length && (lines.length > 1 || !looksLikeRefusal(reply) || /^[“「『"*]/.test(sub[0]))) {
@@ -603,10 +711,14 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
                 if (ok) out[k] = notes ? attachNotes(ok, noteMap) : stripMarks(ok);
             });
         };
+        let recovered = false;
         await ask(idx, passage);
         const missing = idx.filter(k => !out[k]);
-        if (missing.length) trace(automatic ? 'auto-retry-blocked' : 'missing', mesId, missing.length);
-        if (missing.length && !automatic) {
+        // After a partial match, asking again for the few unmatched lines costs little and is what
+        // a user would do by hand; a reply that matched nothing is still not retried automatically.
+        const retryMissing = missing.length && (!automatic || (recovered && missing.length < idx.length));
+        if (missing.length) trace(retryMissing ? 'missing' : 'auto-retry-blocked', mesId, missing.length);
+        if (retryMissing) {
             if (passage) method = 'retry';
             for (const group of requestGroups(bodies, missing, false)) await ask(group, false, true);
         }
@@ -677,7 +789,7 @@ async function polishSlots(seg, bodies, pick, { from, to, signal, style, speaker
  * @param {{ redo?: boolean, nuance?: number|string, quiet?: boolean, automatic?: boolean, only?: number[] }} [opt]
  * @returns {Promise<boolean>}
  */
-export async function translateMessage(id, { redo = false, nuance, quiet = false, only, wholeText, singleAttempt = false, automatic = false } = {}) {
+export async function translateMessage(id, { redo = false, nuance, quiet = false, only, wholeText, singleAttempt = false, automatic = false, reuse = null } = {}) {
     id = Number(id);
     const c = ctx();
     const s = S();
@@ -689,7 +801,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
         return false;
     }
     trace(automatic ? 'auto-start' : redo ? 'explicit-redo' : 'manual-start', id);
-    const ticket = {};
+    const ticket = { source: m.mes };
     const dispatch = phase => {
         trace('send-' + phase, id);
         if (automatic || singleAttempt) {
@@ -718,7 +830,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
     try {
         const res = await translateSlots(source, {
             from: storyLangOf(source), to: s.viewLang, nuance: used, speaker: m.name, mesId: id, signal: ctrl.signal,
-            onStep: (d, t) => hooks.onProgress?.(id, d, t), only, automatic: automatic || singleAttempt, dispatch, wholeText, fresh: redo,
+            onStep: (d, t) => hooks.onProgress?.(id, d, t), only, automatic: automatic || singleAttempt, dispatch, wholeText: reuse != null ? true : wholeText, fresh: redo || reuse != null, reuse,
             onMismatch: raw => { if (mine()) ticket.reply = raw; },
         });
         const current = ctx().chat[id];

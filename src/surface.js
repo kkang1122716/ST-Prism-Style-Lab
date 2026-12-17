@@ -15,7 +15,11 @@ export function popupSurface(kind) {
 // Keep the frame separate from the content. Review can rebuild its rows while open.
 export async function showPanel(c, root, options) {
     const dialog = document.createElement('dialog');
-    if (!dialog.showModal) return new c.Popup(root, c.POPUP_TYPE.TEXT, '', options).show();
+    if (!dialog.showModal) {
+        const alt = options.altButton ? { customButtons: [{ text: options.altButton, result: 2 }] } : {};
+        const result = await new c.Popup(root, c.POPUP_TYPE.TEXT, '', { ...options, ...alt }).show();
+        return options.altButton && result === 2 ? 'alt' : result;
+    }
     dialog.className = 'pz-panel';
     const compact = root.classList.contains('pz-confirm');
     dialog.classList.toggle('pz-compact', compact);
@@ -45,6 +49,7 @@ export async function showPanel(c, root, options) {
         footer.append(btn);
     }
     if (options.cancelButton) button(options.cancelButton, false);
+    if (options.altButton) button(options.altButton, 'alt');
     button(options.okButton, yes);
     frame.append(scroll, footer);
     dialog.setAttribute('aria-label', root.querySelector('b')?.textContent || 'Prism');

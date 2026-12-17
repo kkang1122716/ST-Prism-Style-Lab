@@ -338,20 +338,23 @@ async function requestFromUI(id, only) {
         const source = m.mes, swipe = m.swipe_id ?? 0;
         const root = popupSurface('confirm');
         root.append('이미 번역을 요청했어요. 다시 요청하면 비용이 발생할 수 있어요.');
-        const reply = rejectedReply(id);
+        const reply = only ? '' : rejectedReply(id, source);
         if (reply) {
             const preview = document.createElement('textarea');
             preview.readOnly = true;
             preview.rows = 9;
             preview.value = reply;
             preview.setAttribute('aria-label', '이전 응답');
-            root.append(' 줄 수가 맞지 않아 적용하지 않은 이전 응답이에요.', preview);
+            root.append(' 줄 수가 맞지 않아 적용하지 않은 이전 응답이에요. "맞는 줄 적용"을 누르면 짝이 맞는 문단은 이 응답을 그대로 쓰고, 어긋난 줄만 다시 요청해요.', preview);
         }
-        const choice = await showPanel(ctx(), root, { okButton: '다시 요청', cancelButton: '취소' });
-        if (choice !== ctx().POPUP_RESULT.AFFIRMATIVE) return;
+        const choice = await showPanel(ctx(), root, reply
+            ? { okButton: '맞는 줄 적용', altButton: '다시 요청', cancelButton: '취소' }
+            : { okButton: '다시 요청', cancelButton: '취소' });
+        const reuse = reply && choice === ctx().POPUP_RESULT.AFFIRMATIVE;
+        if (!reuse && choice !== (reply ? 'alt' : ctx().POPUP_RESULT.AFFIRMATIVE)) return;
         if (ctx().chat[id] !== m || source !== m.mes || (m.swipe_id ?? 0) !== swipe || jobs.has(id) || isForeign(m) || revealSaved(id)) return;
-        trace('manual-confirmed', id);
-        return translateMessage(id, { only, singleAttempt: true });
+        trace(reuse ? 'reuse-confirmed' : 'manual-confirmed', id);
+        return translateMessage(id, reuse ? { singleAttempt: true, reuse: reply } : { only, singleAttempt: true });
     }
     return translateMessage(id, { only });
 }
