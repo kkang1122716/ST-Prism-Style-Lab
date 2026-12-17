@@ -513,10 +513,14 @@ function refreshBookCount() {
 }
 
 export function mountSettings() {
-    $('#extensions_settings2').append(`<div id="pz_launcher">
+    const launcher = $(`<div id="pz_launcher">
         <button type="button" class="menu_button pz-wide" id="pz_launch">${LOGO} Prism 설정 열기</button>
         ${Object.entries(QUICK_LINKS).map(([key, title]) => `<button type="button" class="menu_button" data-quick="${key}">${title}</button>`).join('')}
     </div>`);
+    const column = document.getElementById('extensions_settings');
+    const group = column?.closest('#rm_extensions_block .extensions_block');
+    if (group && column.parentElement === group) column.before(launcher[0]);
+    else (column || document.getElementById('extensions_settings2') || document.getElementById('rm_extensions_block'))?.prepend(launcher[0]);
     $('#extensionsMenu').append(`<div id="pz_wand" class="list-group-item flex-container flexGap5 interactable" role="button" tabindex="0"><div class="extensionsMenuExtensionButton">${LOGO}</div><span>Prism 설정 열기</span></div>`);
     $('#leftSendForm').append('<div id="pz_launch_chat" class="interactable" role="button" tabindex="0" title="Prism 설정 열기" aria-label="Prism 설정 열기">' + LOGO + '</div>');
     $('body').append(html());

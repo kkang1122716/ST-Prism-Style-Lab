@@ -813,3 +813,10 @@ dialog.pz-panel.pz-compact { width: min(410px,92vw); height: fit-content; }
 .pz-panel .pz-cand .pz-txt { grid-column: 1/-1; }
 .pz-panel .pz-candidate-method { color: var(--pz-muted); font-size: var(--pz-caption); }
 .pz-panel .pz-pop .pz-cand .pz-tag { margin: 0; }
+
+/* Above both extension columns, including the single-column mobile layout. */
+#rm_extensions_block .extensions_block > #pz_launcher {
+    flex: 0 0 100%; min-width: 0; box-sizing: border-box; padding: 6px 0;
+}
+#pz_launcher #pz_launch { min-height: 42px; border-radius: 12px; }
+#pz_launcher .pz-logo { width: 24px; height: 24px; flex: none; }

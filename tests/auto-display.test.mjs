@@ -51,3 +51,19 @@ editing = false;
 hooks.onDone(0, true);
 resetAutoQueue();
 assert.equal(observer.active, false);
+
+// A late stream finalizer can replace both the record and the DOM.
+let saves = 0;
+c.saveChat = async () => { saves++; };
+hooks.onDone(0, true);
+const clone = c.chat[0] = { mes: m.mes, extra: {} };
+box.innerHTML = clone.mes;
+observer.check();
+assert.equal(box.textContent, '좋은 아침.');
+assert.equal(clone.extra.display_text, '좋은 아침.');
+assert.equal(saves, 1);
+clone.extra.display_text = '다른 번역';
+observer.check();
+assert.equal(observer.active, false);
+assert.equal(clone.extra.display_text, '다른 번역');
+resetAutoQueue();

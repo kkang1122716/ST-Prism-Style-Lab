@@ -119,3 +119,32 @@ document.querySelectorAll = () => ctx.chat.map((_, id) => ({
 for (const i of [0, 1, 2]) dropTranslation(ctx.chat[i]);
 await redrawRemoved(ctx.chat, new Set([ctx.chat[0], ctx.chat[2], ctx.chat[3]]));
 assert.deepEqual(drawn, [0]); // 1 unchanged, 2 detached, 3 has another translation
+
+// Replacing an entry with a clone during inference should not discard a paid result.
+document.querySelectorAll = () => [];
+ctx.updateMessageBlock = () => {};
+let complete;
+ctx.generateRaw = () => new Promise(resolve => { calls++; complete = resolve; });
+const cloneId = addReply('Cloned during streaming');
+events.MESSAGE_RECEIVED(cloneId);
+events.CHARACTER_MESSAGE_RENDERED(cloneId);
+for (let i = 0; !complete && i < 200; i++) await new Promise(r => setTimeout(r, 5));
+assert.ok(complete);
+ctx.chat[cloneId] = { ...ctx.chat[cloneId] };
+complete('완료된 번역');
+await wait();
+assert.equal(ctx.chat[cloneId].extra.display_text, '완료된 번역');
+events.MESSAGE_RECEIVED(cloneId);
+events.CHARACTER_MESSAGE_RENDERED(cloneId);
+await wait();
+assert.equal(calls, 10);
+complete = null;
+const otherId = addReply('Another swipe');
+events.MESSAGE_RECEIVED(otherId);
+events.CHARACTER_MESSAGE_RENDERED(otherId);
+for (let i = 0; !complete && i < 200; i++) await new Promise(r => setTimeout(r, 5));
+assert.ok(complete);
+ctx.chat[otherId] = { ...ctx.chat[otherId], swipe_id: 1 };
+complete('이전 응답');
+await wait();
+assert.equal(ctx.chat[otherId].extra?.display_text, undefined);

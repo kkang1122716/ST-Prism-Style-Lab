@@ -638,7 +638,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
     id = Number(id);
     const c = ctx();
     const s = S();
-    const m = c.chat[id];
+    let m = c.chat[id];
     if (!m || m.is_system || !String(m.mes || '').trim()) return false;
     // A newer request replaces the running one (to cancel, use cancelMessage).
     cancelMessage(id, 'superseded');
@@ -647,6 +647,9 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
     const used = resolveStyle(s, nuance ?? activeChoice());
     const style = { name: used.name, key: hash(used.text) };
     const ctrl = new AbortController();
+    const chat = c.chat;
+    const swipe = m.swipe_id;
+    const identity = [m.name, m.is_user, m.send_date];
     ctrl.source = source;
     jobs.set(id, ctrl);
     const mine = () => jobs.get(id) === ctrl;
@@ -657,7 +660,14 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
             from: storyLangOf(source), to: s.viewLang, nuance: used, speaker: m.name, mesId: id, signal: ctrl.signal,
             onStep: (d, t) => hooks.onProgress?.(id, d, t), only, wholeText, fresh: redo,
         });
-        if (!mine() || c.chat[id] !== m || m.mes !== source) return false; // replaced or changed meanwhile
+        const current = ctx().chat[id];
+        if (!mine() || ctx().chat !== chat || !current || current.mes !== source || current.swipe_id !== swipe) return false;
+        // Stream finalizers can clone the entry while the translator is waiting.
+        if (current !== m) {
+            if (!automatic || current.is_system || current.extra?.display_text ||
+                current.name !== identity[0] || current.is_user !== identity[1] || current.send_date !== identity[2]) return false;
+            m = current;
+        }
         if (!res.seg.slots.length || res.out.every(x => !x)) {
             if (!quiet) {
                 if (res.same) toastr.info('이미 보는 언어로 쓰여 있어서 번역하지 않았어요.', 'Prism');

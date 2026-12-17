@@ -10,7 +10,7 @@ import { toMarked, attachNotes, withoutNotes, gatherFootnotes } from '../lib/not
 import {
     ctx, S, esc, methodLabel, jobs, hooks, isOurs, isForeign, isStale, prismOf, currentBodies,
     storeTranslation, dropTranslation, translateMessage, translateSlots, rememberBodies,
-    cancelMessage, cancelAll, storyLangOf, getBook, save, autoOn, editRetranslate, chatAuto, setChatAuto, inChat,
+    cancelMessage, cancelAll, saveChatSoon, storyLangOf, getBook, save, autoOn, editRetranslate, chatAuto, setChatAuto, inChat,
 } from './core.js';
 
 /* ------------------------------------------------------------------ */
@@ -188,9 +188,27 @@ function announceRendered(id, m, notify = false) {
 // A late streaming/render listener can put the original back after the host
 // has displayed display_text. Guard only fresh automatic results, never history.
 const presentations = new Map();
+
+// Late renderers can replace the text node without setting the original-view flag.
+function showingSource(node, m) {
+    if (!node || !isOurs(m) || node.classList.contains('pz-orig-view')) return false;
+    const box = node.querySelector('.mes_text');
+    if (!box || box.querySelector('.pz-orig, .pz-swapped, .pz-dialogue-source, iframe, textarea')) return false;
+    const shown = dialogueKey(box.textContent);
+    return !!shown && shown === dialogueKey(plain(m.mes)) && shown !== dialogueKey(plain(m.extra.display_text));
+}
+
+function revealSaved(id) {
+    presentations.get(id)?.check();
+    const m = ctx().chat[id];
+    if (!isOurs(m) || prismOf(m).p) return false;
+    rerender(id);
+    return true;
+}
+
 function presentResult(id, automatic, notify) {
     presentations.get(id)?.stop();
-    const m = ctx().chat[id];
+    let m = ctx().chat[id];
     const node = mesEl(id)[0];
     if (!automatic || !isOurs(m) || typeof MutationObserver !== 'function') {
         rerender(id, notify);
@@ -198,12 +216,21 @@ function presentResult(id, automatic, notify) {
     }
     if (node?.matches('.pz-orig-view') || node?.querySelector('.edit_textarea')) return;
     const source = m.mes, display = m.extra.display_text;
+    const prism = m.extra.prism, swipe = m.swipe_id, key = chatKey();
     const before = node?.classList.contains('pz-ours') ? null : node?.querySelector('.mes_text')?.textContent;
-    rerender(id, notify);
+    // Do not broadcast a second arrival for ordinary automatic translations.
+    // announceRendered still handles cards with executable panels.
+    rerender(id, false);
     if (display === source) return;
 
-    let observed, timer, restores = 0;
+    let observed, timer, restores = 0, recovered = false;
     const observer = new MutationObserver(check);
+    const chatNode = globalThis.document?.getElementById?.('chat');
+    function observe(el) {
+        if (chatNode) observer.observe(chatNode, { childList: true });
+        if (el) observer.observe(el, { childList: true, subtree: true, characterData: true });
+        observed = el;
+    }
     function stop() {
         clearTimeout(timer);
         observer.disconnect();
@@ -211,15 +238,26 @@ function presentResult(id, automatic, notify) {
     }
     function check() {
         const el = mesEl(id)[0];
-        if (ctx().chat[id] !== m || m.mes !== source || m.extra?.display_text !== display ||
+        const current = ctx().chat[id];
+        if (!current || chatKey() !== key || current.mes !== source || current.swipe_id !== swipe ||
             el?.classList.contains('pz-orig-view') || el?.querySelector('.edit_textarea')) return stop();
+        if (current !== m) {
+            if (current.is_system || current.name !== m.name || current.is_user !== m.is_user ||
+                current.send_date !== m.send_date) return stop();
+            m = current;
+        }
+        // Recover only this exact fresh result. Never overwrite another translation.
+        if (!m.extra?.display_text && !recovered && (!m.extra?.prism || m.extra.prism === prism)) {
+            recovered = true;
+            m.extra ??= {};
+            m.extra.prism = prism;
+            m.extra.display_text = display;
+            void saveChatSoon().catch(e => console.warn('[Prism] 번역 복원 저장 실패', e));
+        }
+        if (m.extra?.display_text !== display || m.extra.prism !== prism) return stop();
+        if (observed !== el) { observer.disconnect(); observe(el); }
         const box = el?.querySelector('.mes_text');
         if (!box) return;
-        if (observed !== el) {
-            observer.disconnect();
-            observer.observe(el, { childList: true, subtree: true, characterData: true });
-            observed = el;
-        }
         // Preserve paragraph previews and interactive content inserted by cards.
         if (box.querySelector('.pz-orig, .pz-swapped, .pz-dialogue-source, iframe, textarea')) return;
         const shown = box.textContent;
@@ -232,10 +270,11 @@ function presentResult(id, automatic, notify) {
         box.innerHTML = c.messageFormatting(display, m.name, m.is_system, m.is_user, id, {}, false);
         c.updateMessageBlock(id, m, { rerenderMessage: false });
         decorate(id, el);
-        observer.observe(el, { childList: true, subtree: true, characterData: true });
+        observe(el);
     }
     presentations.set(id, { check, stop });
-    timer = setTimeout(stop, 3000);
+    observe(node);
+    timer = setTimeout(stop, 10000);
     check();
 }
 
@@ -296,7 +335,16 @@ async function onButton(ev) {
     if (!m) return;
     closeFloating();
     if (act === 'tr') {
+        const needsDisplay = !isOurs(m) || showingSource(mesEl(id)[0], m);
+        if (needsDisplay && presentations.has(id)) {
+            presentations.get(id).check();
+            if (isOurs(m)) {
+                if (showingSource(mesEl(id)[0], m)) rerender(id);
+                return;
+            }
+        }
         if (jobs.has(id)) cancelMessage(id);
+        else if (showingSource(mesEl(id)[0], m)) rerender(id);
         else if (isOurs(m) || isForeign(m)) toggleOriginal(id);
         else translateMessage(id);
     } else if (act === 'redo') {
@@ -780,7 +828,7 @@ function runAct(act, id, block) {
     if (!m) return;
     const hits = block ? slotsOfBlock(m, block) : [];
     closeFloating();
-    if (act === 'all') { translateMessage(id); return; }
+    if (act === 'all') { if (!jobs.has(id) && !revealSaved(id)) translateMessage(id); return; }
     if (!hits.length) { toastr.info('이 문단은 번역할 문장을 찾지 못했어요.', 'Prism'); return; }
     if (act === 'para') translateMessage(id, { only: hits });
     else if (act === 'redo') translateMessage(id, { only: hits, redo: true });
@@ -821,6 +869,10 @@ function onTextTap(ev) {
     const id = Number(mesNode.getAttribute('mesid'));
     const m = ctx().chat[id];
     if (!m || m.is_system) return;
+    if (!isOurs(m) && presentations.has(id)) {
+        presentations.get(id).check();
+        if (isOurs(m)) return;
+    }
     const block = blockOf(t, root);
     if (!block) return;
 
@@ -1377,6 +1429,9 @@ function onRendered(id, type) {
     id = Number(id);
     presentations.get(id)?.check();
     const chat = ctx().chat;
+    if (id === chat.length - 1 && S().enabled && showingSource(mesEl(id)[0], chat[id])) {
+        ctx().updateMessageBlock(id, chat[id]);
+    }
     const history = !arrivals.has(id) && id < chat.length - 1 && isOurs(chat[id]);
     const observer = history && historyObserver(document.getElementById?.('chat'));
     if (observer) {
@@ -1394,6 +1449,7 @@ function consumeArrival(id, type) {
     const m = ctx().chat[id];
     if (!m || arrival.key !== chatKey() || arrival.user !== !!m.is_user || m.is_system) return;
     type = arrival.type ?? type;
+    presentations.get(id)?.check();
     if (jobs.get(id)?.source === m.mes) return;     // duplicate render while the first request is in flight
     if (isOurs(m) || isForeign(m)) return;          // never touch an existing translation
     if (isStale(m)) {                                // Prism's translation of an older text
@@ -1412,6 +1468,7 @@ function onUpdated(id) {
     id = Number(id);
     const m = ctx().chat[id];
     if (!m) return;
+    presentations.get(id)?.check();
     const job = jobs.get(id);
     if (job && job.source !== m.mes) {               // edited while its translation was running
         if (isStale(m)) { dropTranslation(m); decorate(id); }
@@ -1484,7 +1541,7 @@ export function registerCommands() {
     const add = (name, help, fn, args = idArg) => SlashCommandParser.addCommandObject(SlashCommand.fromProps({
         name, callback: async (_a, v) => { await fn(pick(v)); return ''; }, unnamedArgumentList: args, helpString: help,
     }));
-    add('prism', 'Prism: 메시지를 번역해요. 예) /prism 12', (i) => translateMessage(i));
+    add('prism', 'Prism: 메시지를 번역해요. 예) /prism 12', (i) => revealSaved(i) || translateMessage(i));
     add('prism-redo', 'Prism: 새 버전으로 재번역해요.', (i) => translateMessage(i, { redo: true }));
     add('prism-versions', 'Prism: 번역본을 모아 보고 좋은 부분을 골라요.', (i) => openVersions(i));
     add('prism-edit', 'Prism: 번역을 손수정해요.', (i) => openEditor(i));
