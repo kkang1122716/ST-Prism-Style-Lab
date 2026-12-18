@@ -34,3 +34,25 @@ for (const kind of ['voices', 'terms', 'both']) {
 }
 assert.throws(() => parseScan('{"glossary":[]}', 'voices'), /말투/);
 assert.throws(() => parseScan('{"voices":[]}', 'terms'), /용어/);
+
+// A card with no spoken lines can still provide enough cues for provisional speech.
+const { buildScanSystem } = await import('../lib/prompt.js');
+const { mergeBook, scanMaterial } = await import('../src/book.js');
+for (const kind of ['voices', 'both']) {
+    for (const depth of ['balanced','detailed']) {
+        const prompt = buildScanSystem('Korean', '', 'Chinese', depth, kind);
+        assert.match(prompt, /\[원문\].*synopsis or reported event is never a quote/);
+        assert.match(prompt, /scarce or absent.*\[추정\]/);
+        assert.doesNotMatch(prompt, /Never invent dialogue|Use only stated/);
+    }
+}
+assert.doesNotMatch(buildScanSystem('Korean','','Chinese','detailed','terms'), /추정/);
+assert.doesNotMatch(buildScanSystem('Korean','','Chinese','concise','voices'), /write original/);
+Object.assign(c.characters[0], { personality:'Talks quickly', scenario:'Tells stories', mes_example:'Jane: Hi' });
+assert.match((await scanMaterial()).join('\n'), /\[Personality\]\nTalks quickly.*\[Scenario\]\nTells stories.*\[Dialogue samples\]\nJane: Hi/s);
+const session = { written: new Map(), limit: 65 };
+const book = { voices:[], glossary:[] };
+for (const line of ['[추정] 오셨어요?','[원문] 어서 와.']) {
+    mergeBook(book, {voices:[{ name:'Jane', style:'[CHARACTER CORE]\n말이 빠르다.\n[DIALOGUE EXAMPLES]\n'+line }]}, false, session);
+}
+assert.match(book.voices[0].style,/\[DIALOGUE EXAMPLES\]\n\[원문\]/);

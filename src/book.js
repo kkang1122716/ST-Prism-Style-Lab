@@ -101,8 +101,13 @@ export async function scanInputs() {
             chars = (g?.members || []).map(a => c.characters.find(ch => ch.avatar === a)).filter(Boolean);
         } else if (c.characters?.[c.characterId]) chars = [c.characters[c.characterId]];
         for (const ch of chars) {
-            const body = [ch.description, ch.personality, ch.scenario, ch.first_mes, ch.mes_example].map(sub).filter(x => x.trim()).join('\n\n');
-            if (body) parts.push(`### Character card: ${ch.name}\n${body}`);
+            for (const [field, value] of [
+                ['Description', ch.description], ['Personality', ch.personality], ['Scenario', ch.scenario],
+                ['Opening message', ch.first_mes], ['Dialogue samples', ch.mes_example],
+            ]) {
+                const text = sub(value);
+                if (text.trim()) parts.push(`### Character card: ${ch.name} [${field}]\n${text}`);
+            }
         }
     }
     if (sc.world) {
@@ -133,7 +138,9 @@ function combineVoice(a, b, session) {
     let text = a.includes('[CHARACTER CORE]') ? '[CHARACTER CORE]' : '';
     for (const [i, lines] of sections.entries()) {
         let heading = i ? '\n[DIALOGUE EXAMPLES]' : '';
-        for (const line of lines) {
+        // Later fragments may contain real dialogue. Retain that evidence first.
+        const inferred = line => Number(/^(?:[-*]\s*)?\[(?:추정|Inferred)\]/i.test(line));
+        for (const line of [...lines].sort((x, y) => inferred(x) - inferred(y))) {
             const next = (text + heading + '\n' + line).trim();
             if (next.length <= Math.max(session.limit, a.length)) { text = next; heading = ''; }
             else session.clipped = true;
@@ -381,6 +388,7 @@ export async function openBook(host, onChange = () => {}, initialTab = 'voices')
                 <div class="pz-sub">말투 수집 분량</div>
                 <div class="pz-seg">${Object.entries(VOICE_DEPTHS).map(([key, item]) => `<label><input type="radio" name="pz_voice_depth" value="${key}" ${depth === key ? 'checked' : ''}><span>${item.label}</span></label>`).join('')}</div>
                 <div class="pz-note">인물당 약 ${mode.size}자 · ${mode.examples}</div>
+                ${depth === 'concise' ? '' : `<div class="pz-note">직접 한 말은 ${s.viewLang === 'Korean' ? '[원문]' : '[Source]'}, 성격과 말투 묘사로 만든 예문은 ${s.viewLang === 'Korean' ? '[추정]' : '[Inferred]'}으로 표시해요.</div>`}
                 <div class="pz-note">기존 말투는 유지해요. 다시 수집하려면 설명을 비워 두세요.</div>`}
                 <label class="pz-field"><span>한 번에 보낼 자료 분량</span>
                     <select class="text_pole" name="pz_scan_size">${SCAN_SIZES.map(n => `<option value="${n}" ${scanSize(sc) === n ? 'selected' : ''}>${n.toLocaleString('ko-KR')}자${n === 8000 ? ' (기본)' : ''}</option>`).join('')}</select>
@@ -404,7 +412,7 @@ export async function openBook(host, onChange = () => {}, initialTab = 'voices')
                   <div class="pz-note">무엇을 모으고 어떤 모양으로 적을지 정해요. {{target_lang}} 자리에 감상 언어가 들어가요. 칸을 비우면 기본값을 써요.</div>
                   <textarea class="text_pole pz-scan-text" rows="12" data-scan-prompt>${esc(String(s.scanPrompt || '').trim() || scanGuide(kind))}</textarea>
                   <button class="menu_button" data-scan-reset><i class="fa-solid fa-rotate-left"></i> 기본값으로</button>
-                  ${kind === 'terms' ? '' : `<div class="pz-sub">선택한 말투 분량 지침</div><pre class="pz-fixed-text">${esc(voiceDepthRule(depth))}</pre>`}
+                  ${kind === 'terms' ? '' : `<div class="pz-sub">선택한 말투 분량 지침</div><pre class="pz-fixed-text">${esc(voiceDepthRule(depth, s.viewLang))}</pre>`}
                   <div class="pz-sub">답 형식 (고정: 확장이 읽는 모양이라 바꿀 수 없어요)</div><pre class="pz-fixed-text">${esc(scanFormat(kind).replace('{{story_rule}}', '- (이야기 언어: 선택한 대화에서 감지하거나 설정한 언어로 이름과 용어를 적으라는 줄이 여기 들어가요)'))}</pre>
                 </details></div></div>`;
         }
