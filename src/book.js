@@ -132,17 +132,20 @@ export async function scanInputs() {
 function combineVoice(a, b, session) {
     const sections = [new Set(), new Set()];
     for (const value of [a, b]) {
-        const parts = value.replace('[CHARACTER CORE]', '').split('[DIALOGUE EXAMPLES]');
+        const parts = value.replace(/\[(?:CHARACTER CORE|핵심 특징)\]/, '').split(/\[(?:DIALOGUE EXAMPLES|대화 예시)\]/);
         parts.slice(0, 2).forEach((part, i) => part.split(/\n+/).map(x => x.trim()).filter(Boolean).forEach(x => sections[i].add(x)));
     }
-    let text = a.includes('[CHARACTER CORE]') ? '[CHARACTER CORE]' : '';
+    const korean = [a, b].some(x => x.includes('[핵심 특징]'));
+    let text = korean ? '[핵심 특징]' : a.includes('[CHARACTER CORE]') ? '[CHARACTER CORE]' : '';
     for (const [i, lines] of sections.entries()) {
-        let heading = i ? '\n[DIALOGUE EXAMPLES]' : '';
+        let heading = i ? (korean ? '\n\n[대화 예시]' : '\n[DIALOGUE EXAMPLES]') : '';
+        let count = 0;
         // Later fragments may contain real dialogue. Retain that evidence first.
         const inferred = line => Number(/^(?:[-*]\s*)?\[(?:추정|Inferred)\]/i.test(line));
         for (const line of [...lines].sort((x, y) => inferred(x) - inferred(y))) {
             const next = (text + heading + '\n' + line).trim();
-            if (next.length <= Math.max(session.limit, a.length)) { text = next; heading = ''; }
+            if (i && count >= 4) { session.clipped = true; break; }
+            if (next.length <= Math.max(session.limit, a.length)) { count++; text = next; heading = ''; }
             else session.clipped = true;
         }
     }
@@ -388,7 +391,7 @@ export async function openBook(host, onChange = () => {}, initialTab = 'voices')
                 <div class="pz-sub">말투 수집 분량</div>
                 <div class="pz-seg">${Object.entries(VOICE_DEPTHS).map(([key, item]) => `<label><input type="radio" name="pz_voice_depth" value="${key}" ${depth === key ? 'checked' : ''}><span>${item.label}</span></label>`).join('')}</div>
                 <div class="pz-note">인물당 약 ${mode.size}자 · ${mode.examples}</div>
-                ${depth === 'concise' ? '' : `<div class="pz-note">직접 한 말은 ${s.viewLang === 'Korean' ? '[원문]' : '[Source]'}, 성격과 말투 묘사로 만든 예문은 ${s.viewLang === 'Korean' ? '[추정]' : '[Inferred]'}으로 표시해요.</div>`}
+                ${depth === 'concise' ? '' : '<div class="pz-note">실제 대사가 부족하면 성격과 관계를 바탕으로 예시를 만들어요. 각 예시에는 상대나 상황을 적어요.</div>'}
                 <div class="pz-note">기존 말투는 유지해요. 다시 수집하려면 설명을 비워 두세요.</div>`}
                 <label class="pz-field"><span>한 번에 보낼 자료 분량</span>
                     <select class="text_pole" name="pz_scan_size">${SCAN_SIZES.map(n => `<option value="${n}" ${scanSize(sc) === n ? 'selected' : ''}>${n.toLocaleString('ko-KR')}자${n === 8000 ? ' (기본)' : ''}</option>`).join('')}</select>

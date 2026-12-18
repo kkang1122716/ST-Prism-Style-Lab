@@ -29,7 +29,7 @@ for (const kind of ['voices', 'terms', 'both']) {
     assert.equal(book.voices.length, Number(kind !== 'terms'));
     assert.equal(book.glossary.length, Number(kind !== 'voices'));
     assert.equal(system.includes('"voices"'), kind !== 'terms');
-    assert.equal(system.includes('[DIALOGUE EXAMPLES]'), kind !== 'terms');
+    assert.equal(system.includes('[대화 예시]'), kind !== 'terms');
     assert.equal(system.includes('"glossary"'), kind !== 'voices');
 }
 assert.throws(() => parseScan('{"glossary":[]}', 'voices'), /말투/);
@@ -41,8 +41,9 @@ const { mergeBook, scanMaterial } = await import('../src/book.js');
 for (const kind of ['voices', 'both']) {
     for (const depth of ['balanced','detailed']) {
         const prompt = buildScanSystem('Korean', '', 'Chinese', depth, kind);
-        assert.match(prompt, /\[원문\].*synopsis or reported event is never a quote/);
-        assert.match(prompt, /scarce or absent.*\[추정\]/);
+        assert.doesNotMatch(prompt, /\[(원문|추정|Source|Inferred)\]/);
+        assert.match(prompt, /scarce or absent.*write original/);
+        assert.equal(prompt.includes('셜록 홈즈'), depth === 'detailed');
         assert.doesNotMatch(prompt, /Never invent dialogue|Use only stated/);
     }
 }
@@ -56,3 +57,14 @@ for (const line of ['[추정] 오셨어요?','[원문] 어서 와.']) {
     mergeBook(book, {voices:[{ name:'Jane', style:'[CHARACTER CORE]\n말이 빠르다.\n[DIALOGUE EXAMPLES]\n'+line }]}, false, session);
 }
 assert.match(book.voices[0].style,/\[DIALOGUE EXAMPLES\]\n\[원문\]/);
+
+const detailed = buildScanSystem('Korean', '', 'English', 'detailed', 'voices');
+const sample = detailed.slice(detailed.lastIndexOf('[핵심 특징]')).split('\n\nReply with JSON')[0];
+assert.ok(sample.length >= 300 && sample.length <= 500, sample.length);
+assert.doesNotMatch(buildScanSystem('English','','Chinese','detailed','voices'), /셜록|핵심 특징|Inferred/);
+const merged = { voices:[], glossary:[] };
+const run = { written:new Map(), limit:500 };
+for (const line of ['그래.', '알았어.']) {
+    mergeBook(merged, {voices:[{ name:'A', style:'[핵심 특징]\n- 짧다.\n\n[대화 예시]\n- 친구에게: "' + line + '"' }]}, false, run);
+}
+assert.equal(merged.voices[0].style, '[핵심 특징]\n- 짧다.\n\n[대화 예시]\n- 친구에게: "그래."\n- 친구에게: "알았어."');

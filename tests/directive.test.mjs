@@ -63,7 +63,7 @@ for (const s of systems) {
 console.log('Balanced and martial share rules, separate cache entries and preserve the same source.');
 
 for (const [source, count, label] of [
-    ['English', 5, 'English'], ['Chinese (Simplified)', 4, 'Chinese'],
+    ['English', 6, 'English'], ['Chinese (Simplified)', 4, 'Chinese'],
     ['Chinese (Traditional)', 4, 'Chinese'], ['Japanese', 4, 'Japanese'],
     ['French', 0], ['Auto', 0],
 ]) {
@@ -105,3 +105,10 @@ assert.doesNotMatch(make(), /COMMON/);
 assert.match(make(), /EXTRA/);
 assert.match(taskRules('Korean', 'Chinese (Traditional)'), /没得商量.*양보 못 한다.*压下去大半/);
 assert.doesNotMatch(taskRules('Korean', 'English'), /没得商量/);
+
+const english = taskRules('Korean', 'English');
+assert.match(english, /양쪽 모두 해요체/);
+assert.match(english, /간 보고 있던 건 너야/);
+assert.match(english, /생략된 목적어와 미완결 어미/);
+assert.match(english, /원문에 그에 견줄 욕설/);
+assert.doesNotMatch(taskRules('Korean', 'Japanese'), /간 보고 있던 건 너야/);

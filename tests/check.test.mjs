@@ -87,7 +87,7 @@ console.log('polish tests passed');
     assert.equal(scan('unknown'), scan('balanced'));
     assert.match(scan('concise'), /50–100 characters.*No sample dialogue/);
     assert.match(scan('balanced'), /120–220 characters.*1–2 short lines/);
-    assert.match(scan('detailed'), /300–500 characters.*CHARACTER CORE.*DIALOGUE EXAMPLES.*3–4/);
+    assert.match(scan('detailed'), /300–500 characters.*핵심 특징.*대화 예시.*3–4/s);
     assert.ok(scan('detailed').includes('line breaks as \\n.'));
     assert.match(buildScanSystem('Korean', 'Custom', 'English', 'detailed'), /^Custom\s+For each "style".*300–500/);
     const system = nuance => buildSystem({ settings: {}, targetLang: 'Korean', sourceLang: 'Chinese (Simplified)', nuance, text: '我们走吧。' });
