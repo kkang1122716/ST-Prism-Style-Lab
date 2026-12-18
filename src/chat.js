@@ -11,7 +11,7 @@ import { toMarked, attachNotes, withoutNotes, gatherFootnotes } from '../lib/not
 import {
     ctx, S, esc, methodLabel, jobs, hooks, isOurs, isForeign, isStale, prismOf, currentBodies,
     storeTranslation, dropTranslation, translateMessage, translateSlots, rememberBodies,
-    cancelMessage, cancelAll, samePassage, changedPreview, rejectedReply, failedBecause, attemptedAuto, releaseAttempt, clearAttempts, saveChatSoon, storyLangOf, getBook, save, autoOn, editRetranslate, chatAuto, setChatAuto, inChat,
+    cancelMessage, cancelAll, recoveryFor, samePassage, changedPreview, rejectedReply, failedBecause, attemptedAuto, releaseAttempt, clearAttempts, saveChatSoon, storyLangOf, getBook, save, autoOn, editRetranslate, chatAuto, setChatAuto, inChat,
 } from './core.js';
 
 /* ------------------------------------------------------------------ */
@@ -330,12 +330,55 @@ export function refreshButtons() {
     $('#chat .mes').each((_, e) => placeButtons($(e), s, html));
 }
 
+async function reviewReceived(recovery) {
+    const root = popupSurface('recover');
+    root.innerHTML = `<b>받은 번역 검토 · 무료</b>
+        <div>현재 원문과 대조하고 번역을 직접 고칠 수 있어요. 검사와 적용에는 모델을 호출하지 않아요. 뜻과 말투는 직접 확인해 주세요.</div>
+        <strong></strong>
+        <div class="pz-review-pair">
+            <label>현재 원문<textarea readonly rows="9"></textarea></label>
+            <label>받은 번역 · 수정 가능<textarea aria-label="이전 응답" rows="9"></textarea></label>
+        </div>
+        <div role="status"></div>
+        <button type="button" class="menu_button pz-wide">형식 다시 검사 · 무료</button>`;
+    const [original, draft] = root.querySelectorAll('textarea');
+    original.value = recovery.original;
+    draft.value = recovery.draft;
+    const warning = root.querySelector('strong');
+    warning.hidden = !recovery.changed;
+    if (recovery.changed) warning.textContent = '요청 후 원문이 바뀌었어요. 변경 전 번역이 지금 내용과 맞는지 확인하세요.';
+    const status = root.querySelector('[role=status]');
+    const check = () => {
+        const result = recovery.check(draft.value);
+        status.textContent = result.error || result.message;
+        status.classList.toggle('pz-why', !!result.error);
+        return !result.error;
+    };
+    check();
+    draft.oninput = () => { status.textContent = '수정됨 · 적용할 때 다시 검사해요.'; };
+    root.querySelector('button').onclick = check;
+    const yes = ctx().POPUP_RESULT.AFFIRMATIVE;
+    const result = await showPanel(ctx(), root, {
+        cancelButton: '닫기', altButton: '유료 요청 옵션', okButton: '무료 적용',
+        onClosing: ({ result }) => result !== yes || check(),
+    });
+    if (result === yes) {
+        try {
+            if (!await recovery.apply(draft.value)) toastr.warning('검토 중 메시지가 바뀌어 적용하지 않았어요.');
+        } catch { toastr.error('번역 저장을 확인하지 못했어요.'); }
+    }
+    return result === 'alt';
+}
+
 async function requestFromUI(id, only) {
     const m = ctx().chat[id];
     if (!m || jobs.has(id) || (!only && revealSaved(id))) return;
     if (arrivals.has(id)) return toastr.info('응답이 끝나면 자동으로 번역해요.');
     if (!isOurs(m) && attemptedAuto(id, m)) {
         const source = m.mes, swipe = m.swipe_id ?? 0;
+        const recovery = !only && recoveryFor(id, m);
+        if (recovery && !await reviewReceived(recovery)) return;
+        if (ctx().chat[id] !== m || source !== m.mes || (m.swipe_id ?? 0) !== swipe || jobs.has(id) || isForeign(m) || revealSaved(id)) return;
         const root = popupSurface('confirm');
         root.append('이미 번역을 요청했어요. 다시 요청하면 비용이 발생할 수 있어요.');
         const why = failedBecause(id, source);

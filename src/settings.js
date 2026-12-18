@@ -1,3 +1,4 @@
+import { mountSearch } from './search.js';
 import { renderActivity } from './activity.js';
 import { rolePriorities, taskBody } from '../lib/directive.js';
 import { popupSurface, confirmPanel, showPanel } from './surface.js';
@@ -100,6 +101,12 @@ function html() {
     <div class="pz-shell">
       <div class="pz-top">
         ${tog('enabled', `<span class="pz-brand">${LOGO}<b>Prism</b></span>`)}
+        <button type="button" id="pz_find" aria-label="설정 검색"><i class="fa-solid fa-magnifying-glass"></i> 검색</button>
+        <dialog id="pz_search" aria-label="설정 검색">
+          <div><input type="search" aria-label="설정 검색어" placeholder="설정 검색 · 자동 번역, ㅈㄷㅂㅇ" autocomplete="off">
+          <button type="button" aria-label="검색 닫기">×</button></div>
+          <div class="pz-results" aria-live="polite"></div>
+        </dialog>
         <button type="button" id="pz_close" aria-label="설정 닫기" autofocus>×</button>
       </div>
       <nav class="pz-rail" aria-label="Prism 메뉴">${TABS.map(([id, name]) => `
@@ -525,6 +532,7 @@ export function mountSettings() {
     $('#leftSendForm').append('<div id="pz_launch_chat" class="interactable" role="button" tabindex="0" title="Prism 설정 열기" aria-label="Prism 설정 열기">' + LOGO + '</div>');
     $('body').append(html());
     const panel = document.getElementById('pz_settings');
+    mountSearch(panel, new Map([...TABS, ...shortcuts]), showTab);
     $('#pz_launch, #pz_launch_chat, #pz_wand, #pz_launcher [data-quick]').on('click', function () {
         if (panel.open) return;
         syncForm();

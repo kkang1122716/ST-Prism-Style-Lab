@@ -1,6 +1,6 @@
 // Readable view of the trace: what Prism did for each message, in plain Korean.
 import { report } from '../lib/trace.js';
-import { ctx, isOurs, changedPreview, failedBecause, jobs } from './core.js';
+import { ctx, isOurs, recoveryFor, failedBecause, jobs } from './core.js';
 
 const n = x => Number(x ?? 0).toLocaleString('ko-KR');
 
@@ -13,6 +13,7 @@ export function describe(event, count) {
         'settling-change': '원문이 아직 바뀌고 있어서 조금 더 기다려요.',
         'early-superseded': '먼저 보낸 번역을 멈추고, 바뀐 최종 원문으로 다시 보내요.',
         'source-changed-during-request': '번역하는 동안 원문이 바뀌었어요.',
+        'local-applied': '받은 번역을 직접 검토하고 무료로 적용했어요.',
         'button': '번역 버튼을 눌렀어요.',
         'manual-confirmed': '확인 창에서 "다시 요청"을 골랐어요.',
         'reuse-confirmed': '확인 창에서 "맞는 줄 적용"을 골랐어요.',
@@ -74,7 +75,7 @@ export function summarize(events, chat = ctx().chat) {
         else {
             state = '번역이 적용되지 않음'; tone = 'bad';
             why = failedBecause(id, m?.mes) || (mine.some(e => e.event === 'duplicate-blocked') ? '이미 보낸 자동번역이 있어서 다시 보내지 않았어요.' : '');
-            todo = changedPreview(id, m) ? '번역 버튼을 눌러 변경 전 번역을 무료로 확인하세요. 다시 요청하면 비용이 들어요.' : advice(why, mine);
+            todo = recoveryFor(id, m, true) ? '번역 버튼에서 받은 번역을 무료로 검사하고 직접 적용할 수 있어요.' : advice(why, mine);
         }
         return { id, state, tone, sends, why, todo };
     });

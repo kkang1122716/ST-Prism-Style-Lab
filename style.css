@@ -835,3 +835,25 @@ dialog.pz-panel.pz-compact { width: min(410px,92vw); height: fit-content; }
 .pz-activity-row.pz-idle { border-left-color: #8a8a8a; }
 .pz-activity-log ol { margin: 6px 0 0; padding-left: 0; list-style: none; max-height: 40vh; overflow-y: auto; font-size: var(--pz-caption); line-height: 1.6; }
 .pz-activity-log li { padding: 2px 0; border-bottom: 1px solid var(--pz-soft); }
+
+#pz_settings #pz_find, #pz_search button {
+    color: inherit; font: inherit; cursor: pointer; border: 0; border-radius: 10px;
+    min-height: 40px; padding: 6px 10px; background: var(--pz-well); white-space: nowrap;
+}
+#pz_settings #pz_find { color: var(--pz-accent); font-weight: 650; }
+#pz_settings #pz_search {
+    box-sizing: border-box; width: min(440px, 94vw); margin: 10dvh auto auto; padding: 12px;
+    color: inherit; background: var(--pz-solid); border: 1px solid var(--pz-card-bd);
+    border-radius: 18px; box-shadow: 0 10px 48px #14112c30; font-size: var(--pz-label);
+}
+#pz_search::backdrop { background: #14182955; }
+#pz_search > div:first-child { display: flex; gap: 6px; }
+#pz_search input { min-width: 0; flex: 1; color: inherit; background: var(--pz-well); border-radius: 10px; border: 0; padding: 10px; font: inherit; }
+#pz_search .pz-results { margin-top: 8px; overflow: auto; max-height: min(50dvh, 410px); overscroll-behavior: contain; }
+#pz_search .pz-results button { width: 100%; display: block; text-align: left; background: transparent; white-space: normal; }
+#pz_search .pz-results button:is(:hover,:focus-visible) { background: var(--pz-well); color: var(--pz-accent); }
+#pz_settings .pz-found { outline: 2px solid var(--pz-accent); outline-offset: 1px; }
+.pz-panel .pz-review-pair { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,280px),1fr)); gap: 12px; }
+.pz-panel .pz-review-pair textarea { display: block; width: 100%; min-height: 20dvh; resize: vertical; font: inherit; line-height: 1.65; margin-top: 6px; box-sizing: border-box; }
+.pz-panel .pz-recover .pz-why, .pz-panel .pz-recover strong { color: var(--pz-accent); }
+.pz-panel:has(.pz-recover) .pz-actions button { min-width: 0; word-break: keep-all; }

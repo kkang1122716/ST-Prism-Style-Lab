@@ -1,3 +1,4 @@
+import { previewDraft, inspectDraft } from '../lib/recovery.js';
 import { trace } from '../lib/trace.js';
 import { directionalTerms } from '../lib/book-terms.js';
 import { taskRules } from '../lib/directive.js';
@@ -276,6 +277,36 @@ export const rejectedReply = (id, mes) => {
     const ticket = unsettled.get(Number(id));
     return ticket?.reply && (mes === undefined || ticket.source === mes) ? ticket.reply : '';
 };
+export function recoveryFor(id, m, checkOnly = false) {
+    const ticket = unsettled.get(id);
+    if (!ticket || !m || ticket.swipe !== (m.swipe_id ?? 0) || ticket.name !== m.name ||
+        ticket.user !== m.is_user || ticket.date !== m.send_date || m.is_system || m.extra?.display_text) return null;
+    const changed = !!changedPreview(id, m);
+    const draft = changed ? ticket.draft : ticket.source === m.mes && (ticket.reply || ticket.raw);
+    if (!draft) return null;
+    if (checkOnly) return true;
+    const seg = segmentize(m.mes);
+    const targets = changed ? seg.slots.map((_, k) => k).filter(k => !fixedStatus(seg.slots[k])) : ticket.targets;
+    if (!targets?.length) return null;
+    const source = m.mes;
+    const check = value => inspectDraft(seg, targets, value);
+    return {
+        changed, draft, check, original: targets.map(k => seg.slots[k].body).join('\n'),
+        async apply(value) {
+            const result = check(value);
+            if (result.error || jobs.has(id) || unsettled.get(id) !== ticket || ctx().chat[id] !== m ||
+                m.mes !== source || m.extra?.display_text || m.is_system || ticket.swipe !== (m.swipe_id ?? 0) ||
+                ticket.name !== m.name || ticket.user !== m.is_user || ticket.date !== m.send_date) return false;
+            storeTranslation(m, result.text, { method: 'recovered', style: ticket.style });
+            unsettled.delete(id);
+            trace('local-applied', id);
+            hooks.onDone?.(id, true);
+            await saveChatSoon();
+            return true;
+        },
+    };
+}
+
 const attemptKey = (id, m) => hash(JSON.stringify([id, m.swipe_id ?? 0, m.send_date, m.name, m.is_user, m.mes]));
 export const attemptedAuto = (id, m) => unsettled.has(Number(id)) || autoAttempts.has(attemptKey(id, m));
 export const clearAttempts = () => { autoAttempts.clear(); unsettled.clear(); };
@@ -303,7 +334,7 @@ export const isStale = (m) => !!(m?.extra?.prism && !prismOf(m));
 
 export function methodLabel(method) {
     return ({ whole: '전체 번역', numbered: '줄 번호 번역', retry: '전체 → 줄 번호 재시도',
-        paragraph: '문단 재번역', merged: '선택·편집', legacy: '방식 미기록' })[method] || '방식 미기록';
+        paragraph: '문단 재번역', merged: '선택·편집', recovered: '직접 검토 후 적용', legacy: '방식 미기록' })[method] || '방식 미기록';
 }
 
 export function versionsOf(m) {
@@ -655,7 +686,7 @@ export function requestGroups(bodies, targets, passage = S().wholeText) {
  * @param {boolean} [o.notes] ask for translator's notes (default: the setting)
  * @returns {Promise<{ seg, out: (string|null)[], sent: number, same: number, missing: number }>}
  */
-export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, automatic = false, dispatch, onMismatch, wholeText = S().wholeText, fresh = false, notes = notesOn(), noteLevel = S().noteLevel, canRetry = () => true, reuse = null } = {}) {
+export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, automatic = false, dispatch, onMismatch, onPassage, wholeText = S().wholeText, fresh = false, notes = notesOn(), noteLevel = S().noteLevel, canRetry = () => true, reuse = null } = {}) {
     const s = S();
     const { seg, bodies, same, targets: eligible } = translationTargets(source, to, only);
     const out = new Array(bodies.length).fill(null);
@@ -702,6 +733,7 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
             if (retry && !canRetry()) return;
             trace('expected', mesId, sub.length);
             const raw = whole && reuse != null && !retry ? tidy(reuse) : tidy(await callModel(s, buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies: whole ? passageBodies(seg, list) : sub, passage: whole, notes, noteLevel }), { signal, onSend: () => dispatch?.(retry ? 'retry' : whole ? 'whole' : 'numbered'), withPreset: s.promptMode === 'preset' }));
+            if (whole) onPassage?.(raw, list);
             // Note lines ("[^1] ...") come after the segments; take them out before reading the tags.
             const { text: reply, notes: noteMap } = extractNotes(raw);
             trace('reply', mesId, reply.split(/\r?\n/).filter(x => x.trim()).length);
@@ -830,7 +862,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
         return false;
     }
     trace(automatic ? 'auto-start' : redo ? 'explicit-redo' : 'manual-start', id);
-    const ticket = { source: m.mes, swipe: m.swipe_id ?? 0, name: m.name, user: m.is_user };
+    const ticket = { date: m.send_date, source: m.mes, swipe: m.swipe_id ?? 0, name: m.name, user: m.is_user };
     const dispatch = phase => {
         trace('send-' + phase, id);
         if (automatic || singleAttempt) {
@@ -846,6 +878,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
     const source = m.mes;
     const used = resolveStyle(s, nuance ?? activeChoice());
     const style = { name: used.name, key: hash(used.text) };
+    ticket.style = style;
     const ctrl = new AbortController();
     const chat = c.chat;
     const initialSwipe = m.swipe_id;
@@ -861,6 +894,14 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
             from: storyLangOf(source), to: s.viewLang, nuance: used, speaker: m.name, mesId: id, signal: ctrl.signal,
             onStep: (d, t) => hooks.onProgress?.(id, d, t), only, automatic: automatic || singleAttempt, dispatch, wholeText: reuse != null ? true : wholeText, fresh: redo || reuse != null, reuse,
             canRetry: () => mine() && ctx().chat === chat && chat[id]?.mes === source && (chat[id].swipe_id ?? 0) === swipe,
+            onPassage: (raw, targets) => {
+                if (mine() && !only && !m.extra?.display_text) {
+                    ticket.raw = raw;
+                    ticket.targets = targets;
+                    unsettled.set(id, ticket);
+                    if (unsettled.size > 100) unsettled.delete(unsettled.keys().next().value);
+                }
+            },
             onMismatch: raw => { if (mine()) ticket.reply = raw; },
         });
         const current = ctx().chat[id];
@@ -881,6 +922,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
                 ticket.changedTo = appliedSource;
                 if (sameAuthor && !only && res.out.some(Boolean)) {
                     ticket.preview = assemble(res.seg, res.out);
+                    ticket.draft = previewDraft(res.seg.slots.flatMap((slot, k) => fixedStatus(slot) ? [] : [res.out[k] || slot.body]));
                 }
                 trace('source-changed', id);
                 if (first >= 0 || latest.slots.length > res.seg.slots.length) {
