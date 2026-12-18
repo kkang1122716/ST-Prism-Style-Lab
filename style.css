@@ -609,8 +609,6 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
 #chat .mes_text .pz-dialogue-source.pz-after-speaker::after { content: "\A"; white-space: pre; }
 
 /* Standalone settings panel. Only the page scrolls. */
-#pz_launcher { padding: 8px; }
-#pz_launcher .pz-brand { flex-direction: row; justify-content: flex-start; font-weight: 700; }
 #pz_launch_chat { display: grid; place-items: center; cursor: pointer; }
 #pz_launch_chat .pz-logo { width: 1.4em; height: auto; }
 dialog#pz_settings, dialog.pz-notice, dialog.pz-library {
@@ -690,8 +688,6 @@ dialog.pz-notice .pz-range { display: grid; grid-template-columns: repeat(2,minm
 }
 
 /* The library shares the panel frame, with a scrollable body and fixed actions. */
-#pz_launcher { display: flex; flex-wrap: wrap; gap: 5px; }
-#pz_launcher #pz_launch { width: 100%; display: flex; justify-content: center; align-items: center; gap: 8px; }
 #pz_wand .pz-logo { width: 24px; }
 #pz_settings .pz-launch-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,215px),1fr)); column-gap: 20px; }
 .pz-library::backdrop { background: #18192b55; }
@@ -815,12 +811,19 @@ dialog.pz-panel.pz-compact { width: min(410px,92vw); height: fit-content; }
 .pz-panel .pz-candidate-method { color: var(--pz-muted); font-size: var(--pz-caption); }
 .pz-panel .pz-pop .pz-cand .pz-tag { margin: 0; }
 
-/* Above both extension columns, including the single-column mobile layout. */
-#rm_extensions_block .extensions_block > #pz_launcher {
-    flex: 0 0 100%; min-width: 0; box-sizing: border-box; padding: 6px 0;
+/* Keep the launcher in the host's normal extension list. */
+#pz_launcher {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+    width: 100%; min-width: 0; box-sizing: border-box; gap: 5px; padding: 4px 0;
 }
-#pz_launcher #pz_launch { min-height: 42px; border-radius: 12px; }
-#pz_launcher .pz-logo { width: 24px; height: 24px; flex: none; }
+#pz_launcher > button.menu_button {
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    width: 100%; max-width: 100%; min-width: 0; min-height: 36px; height: auto;
+    box-sizing: border-box; margin: 0; padding: 6px 8px; border-radius: 9px;
+    font: inherit; line-height: 1.4; white-space: normal; word-break: keep-all;
+}
+#pz_launcher #pz_launch { grid-column: 1 / -1; }
+#pz_launcher .pz-logo { width: 24px; height: 20px; flex: none; }
 
 /* 번역 작업 기록 */
 .pz-pop.pz-diagnostics { display: flex; flex-direction: column; gap: 8px; }

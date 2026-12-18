@@ -81,3 +81,12 @@ for (const { messages, ...config } of requests) {
     assert.equal(messages.at(-1).content, requests[0].messages.at(-1).content);
     assert.deepEqual(config, Object.fromEntries(Object.entries(requests[0]).filter(([k]) => k !== 'messages')));
 }
+
+const flowingMartial = resolveStyle({}, { picks: {
+    expression: 'base', narration: 'flowing', vocabulary: 'han',
+    dialogue: 'wuxia', rhythm: 'base', idioms: 'base',
+} }).text;
+assert.match(flowingMartial, /smooth transitions/);
+assert.match(flowingMartial, /speaker’s voice notes.*bluntness, contempt and profanity/);
+assert.doesNotMatch(flowingMartial, /firm refusal/);
+assert.doesNotMatch(resolveStyle({}, 'balanced').text, /spoken wuxia dialogue/);
