@@ -11,7 +11,7 @@ import { toMarked, attachNotes, withoutNotes, gatherFootnotes } from '../lib/not
 import {
     ctx, S, esc, methodLabel, jobs, hooks, isOurs, isForeign, isStale, prismOf, currentBodies,
     storeTranslation, dropTranslation, translateMessage, translateSlots, rememberBodies,
-    cancelMessage, cancelAll, rejectedReply, failedBecause, attemptedAuto, releaseAttempt, clearAttempts, saveChatSoon, storyLangOf, getBook, save, autoOn, editRetranslate, chatAuto, setChatAuto, inChat,
+    cancelMessage, cancelAll, samePassage, changedPreview, rejectedReply, failedBecause, attemptedAuto, releaseAttempt, clearAttempts, saveChatSoon, storyLangOf, getBook, save, autoOn, editRetranslate, chatAuto, setChatAuto, inChat,
 } from './core.js';
 
 /* ------------------------------------------------------------------ */
@@ -346,13 +346,14 @@ async function requestFromUI(id, only) {
             root.append(note);
         }
         const reply = only ? '' : rejectedReply(id, source);
-        if (reply) {
+        const previous = changedPreview(id, m);
+        if (previous || reply) {
             const preview = document.createElement('textarea');
             preview.readOnly = true;
             preview.rows = 9;
-            preview.value = reply;
+            preview.value = previous || reply;
             preview.setAttribute('aria-label', '이전 응답');
-            root.append(' 줄 수가 맞지 않아 적용하지 않은 이전 응답이에요. "맞는 줄 적용"을 누르면 짝이 맞는 문단은 이 응답을 그대로 쓰고, 어긋난 줄만 다시 요청해요.', preview);
+            root.append(previous ? ' 변경 전 원문의 번역이에요. 무료로 확인하고 복사할 수 있어요.' : ' 줄 수가 맞지 않아 적용하지 않은 이전 응답이에요. "맞는 줄 적용"을 누르면 짝이 맞는 문단은 이 응답을 그대로 쓰고, 어긋난 줄만 다시 요청해요.', preview);
         }
         const choice = await showPanel(ctx(), root, reply
             ? { okButton: '맞는 줄 적용', altButton: '다시 요청', cancelButton: '취소' }
@@ -1495,6 +1496,7 @@ function supersedeEarly(id, m) {
     const early = earlyJobs.get(id);
     earlyJobs.delete(id);
     if (!early || early.source === m.mes || isOurs(m)) return;
+    if (samePassage(segmentize(early.source), segmentize(m.mes))) return;
     trace('early-superseded', id);
     if (jobs.get(id) === early) cancelMessage(id, 'superseded');
     releaseAttempt(id);                              // also after the early run failed on its own
@@ -1551,7 +1553,10 @@ function onUpdated(id) {
     const job = jobs.get(id);
     if (job && job.source !== m.mes) {               // edited while its translation was running
         if (isStale(m)) { dropTranslation(m); decorate(id); }
+        if (samePassage(segmentize(job.source), segmentize(m.mes))) return;
         trace('source-changed-during-request', id);
+        if (attemptedAuto(id, m)) return; // Let a paid response reach the preview.
+
         cancelMessage(id);
         if (editRetranslate(m)) translateMessage(id, { quiet: true, automatic: true });
         return;

@@ -254,8 +254,24 @@ const unsettled = new Map();
 /** Why the last paid automatic request left no translation, while the message still has that text. */
 export const failedBecause = (id, mes) => {
     const ticket = unsettled.get(Number(id));
-    return ticket?.why && (mes === undefined || ticket.source === mes) ? ticket.why : '';
+    return ticket?.why && (mes === undefined || ticket.source === mes || ticket.changedTo === mes) ? ticket.why : '';
 };
+// Never reuse a mismatched translation as input for the new text.
+export function changedPreview(id, m) {
+    const ticket = unsettled.get(Number(id));
+    return ticket?.preview && ticket.changedTo === m?.mes && ticket.swipe === (m.swipe_id ?? 0)
+        && ticket.name === m.name && ticket.user === m.is_user ? ticket.preview : '';
+}
+
+// The model receives only slot bodies. Reassemble with the current surrounding
+// layout, but never transfer words across changed text, list labels or fields.
+export function samePassage(a, b) {
+    return a.slots.length === b.slots.length && a.slots.every((slot, i) => {
+        const next = b.slots[i];
+        return slot.body === next.body && slot.status === next.status && slot.pre.trim() === next.pre.trim();
+    });
+}
+
 export const rejectedReply = (id, mes) => {
     const ticket = unsettled.get(Number(id));
     return ticket?.reply && (mes === undefined || ticket.source === mes) ? ticket.reply : '';
@@ -639,7 +655,7 @@ export function requestGroups(bodies, targets, passage = S().wholeText) {
  * @param {boolean} [o.notes] ask for translator's notes (default: the setting)
  * @returns {Promise<{ seg, out: (string|null)[], sent: number, same: number, missing: number }>}
  */
-export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, automatic = false, dispatch, onMismatch, wholeText = S().wholeText, fresh = false, notes = notesOn(), noteLevel = S().noteLevel, reuse = null } = {}) {
+export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, automatic = false, dispatch, onMismatch, wholeText = S().wholeText, fresh = false, notes = notesOn(), noteLevel = S().noteLevel, canRetry = () => true, reuse = null } = {}) {
     const s = S();
     const { seg, bodies, same, targets: eligible } = translationTargets(source, to, only);
     const out = new Array(bodies.length).fill(null);
@@ -683,6 +699,7 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
         if (signal?.aborted) throw cancelledError();
         const ask = async (list, whole = false, retry = false) => {
             const sub = list.map(k => bodies[k]);
+            if (retry && !canRetry()) return;
             trace('expected', mesId, sub.length);
             const raw = whole && reuse != null && !retry ? tidy(reuse) : tidy(await callModel(s, buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies: whole ? passageBodies(seg, list) : sub, passage: whole, notes, noteLevel }), { signal, onSend: () => dispatch?.(retry ? 'retry' : whole ? 'whole' : 'numbered'), withPreset: s.promptMode === 'preset' }));
             // Note lines ("[^1] ...") come after the segments; take them out before reading the tags.
@@ -728,7 +745,7 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
         const missing = idx.filter(k => !out[k]);
         // After a partial match, asking again for the few unmatched lines costs little and is what
         // a user would do by hand; a reply that matched nothing is still not retried automatically.
-        const retryMissing = missing.length && (!automatic || (recovered && missing.length < idx.length));
+        const retryMissing = missing.length && canRetry() && (!automatic || (recovered && missing.length < idx.length));
         if (missing.length) trace(retryMissing ? 'missing' : 'auto-retry-blocked', mesId, missing.length);
         if (retryMissing) {
             if (passage) method = 'retry';
@@ -808,12 +825,12 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
     let m = c.chat[id];
     if (!m || m.is_system || !String(m.mes || '').trim()) return false;
     const key = attemptKey(id, m);
-    if (automatic && (attemptedAuto(id, m) || jobs.has(id))) {
+    if (automatic && (isOurs(m) || isForeign(m) || attemptedAuto(id, m) || jobs.has(id))) {
         trace('duplicate-blocked', id);
         return false;
     }
     trace(automatic ? 'auto-start' : redo ? 'explicit-redo' : 'manual-start', id);
-    const ticket = { source: m.mes };
+    const ticket = { source: m.mes, swipe: m.swipe_id ?? 0, name: m.name, user: m.is_user };
     const dispatch = phase => {
         trace('send-' + phase, id);
         if (automatic || singleAttempt) {
@@ -843,20 +860,41 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
         const res = await translateSlots(source, {
             from: storyLangOf(source), to: s.viewLang, nuance: used, speaker: m.name, mesId: id, signal: ctrl.signal,
             onStep: (d, t) => hooks.onProgress?.(id, d, t), only, automatic: automatic || singleAttempt, dispatch, wholeText: reuse != null ? true : wholeText, fresh: redo || reuse != null, reuse,
+            canRetry: () => mine() && ctx().chat === chat && chat[id]?.mes === source && (chat[id].swipe_id ?? 0) === swipe,
             onMismatch: raw => { if (mine()) ticket.reply = raw; },
         });
         const current = ctx().chat[id];
-        if (!mine() || ctx().chat !== chat || !current || current.mes !== source || (current.swipe_id ?? 0) !== swipe) {
-            trace(!mine() ? 'cancelled' : current?.mes !== source ? 'source-changed' : 'chat-or-swipe-changed', id);
+        if (!mine() || ctx().chat !== chat || !current || (current.swipe_id ?? 0) !== swipe) {
+            trace(!mine() ? 'cancelled' : 'chat-or-swipe-changed', id);
             ticket.why = !mine() ? '응답이 오기 전에 번역이 취소되거나 새 요청으로 바뀌었어요.'
-                : current?.mes !== source ? '응답이 오는 동안 원문이 바뀌어서 적용하지 않았어요.'
                 : '응답이 오는 동안 채팅이나 스와이프가 바뀌어서 적용하지 않았어요.';
             return false;
+        }
+        const appliedSource = current.mes;
+        if (appliedSource !== source) {
+            const latest = segmentize(appliedSource);
+            const sameAuthor = current.name === identity[0] && current.is_user === identity[1]
+                && current.send_date === identity[2] && !current.is_system;
+            if (!sameAuthor || only || current.extra?.display_text || !samePassage(res.seg, latest)) {
+                const first = res.seg.slots.findIndex((slot, i) => slot.body !== latest.slots[i]?.body);
+                ticket.why = '응답이 오는 동안 원문이 바뀌어서 적용하지 않았어요.';
+                ticket.changedTo = appliedSource;
+                if (sameAuthor && !only && res.out.some(Boolean)) {
+                    ticket.preview = assemble(res.seg, res.out);
+                }
+                trace('source-changed', id);
+                if (first >= 0 || latest.slots.length > res.seg.slots.length) {
+                    trace('changed-slot', id, first < 0 ? res.seg.slots.length + 1 : first + 1);
+                }
+                return false;
+            }
+            res.seg = latest;
+            trace('layout-reused', id);
         }
         if (swipe === 0 && current.swipe_id === 0 && initialSwipe == null) trace('first-swipe-initialized', id);
         // Stream finalizers can clone the entry while the translator is waiting.
         if (current !== m) {
-            if (!automatic || current.is_system || current.extra?.display_text ||
+            if ((!automatic && !singleAttempt) || current.is_system || current.extra?.display_text ||
                 current.name !== identity[0] || current.is_user !== identity[1] || current.send_date !== identity[2]) return false;
             m = current;
         }
@@ -883,7 +921,7 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
             const fixed = await polishSlots(res.seg, merged, res.out.map((x, k) => !!x && x !== res.seg.slots[k].body), {
                 from: storyLangOf(source), to: s.viewLang, signal: ctrl.signal, style: used, speaker: m.name, dispatch,
             }).catch(e => { if (e?.name === 'AbortError') throw e; console.warn('[Prism] polish', e); return null; });
-            if (!mine() || c.chat[id] !== m || m.mes !== source) return false;
+            if (!mine() || c.chat[id] !== m || m.mes !== appliedSource) return false;
             if (fixed?.changed) storeTranslation(m, assemble(res.seg, fixed.bodies), { n: 3, style, method: res.method, keepPrev: true, partial, kind: 'polished', minKeep: 1 });
             if (!quiet && fixed) toastr.info(fixed.changed ? `${fixed.changed}개 문단을 다듬었어요. 번역본 모아보기에서 초벌과 비교할 수 있어요.` : '다듬을 곳이 없었어요.', 'Prism', { timeOut: 4000 });
             if (!fixed && !quiet) toastr.warning('다듬기 요청이 실패해서 초벌을 그대로 두었어요.', 'Prism');
