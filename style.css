@@ -857,3 +857,19 @@ dialog.pz-panel.pz-compact { width: min(410px,92vw); height: fit-content; }
 .pz-panel .pz-review-pair textarea { display: block; width: 100%; min-height: 20dvh; resize: vertical; font: inherit; line-height: 1.65; margin-top: 6px; box-sizing: border-box; }
 .pz-panel .pz-recover .pz-why, .pz-panel .pz-recover strong { color: var(--pz-accent); }
 .pz-panel:has(.pz-recover) .pz-actions button { min-width: 0; word-break: keep-all; }
+
+#pz_settings #pz_scope summary { cursor: pointer; line-height: 1.5; padding-block: 6px; }
+#pz_settings #pz_scope_state { color: var(--pz-muted); font-size: var(--pz-caption); margin-inline-start: 5px; }
+#pz_settings .pz-scopes {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(124px, 100%), 1fr));
+    gap: 5px; margin-block: 8px;
+}
+#pz_settings .pz-scopes label {
+    display: flex; align-items: center; gap: 6px; padding: 6px 8px; min-height: 42px;
+    border: 1px solid color-mix(in srgb, currentColor 14%, transparent); border-radius: 12px; cursor: pointer;
+}
+#pz_settings .pz-scopes label:has(:checked) {
+    border-color: var(--pz-accent); background: color-mix(in srgb, var(--pz-accent) 10%, transparent);
+}
+#pz_settings .pz-scopes input { accent-color: var(--pz-accent); flex: none; margin: 0; }
+#pz_settings #pz_swap:disabled { opacity: .45; cursor: default; }

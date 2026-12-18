@@ -15,7 +15,7 @@ import { legacy, resolveStyle, library } from '../lib/styles.js';
 // - A passage or line cache in IndexedDB (lib/cache.js) avoids paying twice for the same line.
 
 import { hash, segmentize, assemble, extractBodies, numbered, parseNumbered, tidy, batches, suspicious, acceptLine, statusBody, fixedStatus } from '../lib/segment.js';
-import { characterGuidance, buildSystem, buildUser, presetMessages, promptFor, splitWords, pairKey, LANG_LABEL, termSources, buildPolishSystem, buildPolishUser } from '../lib/prompt.js';
+import { characterGuidance, buildSystem, buildUser, presetMessages, promptFor, splitWords, pairKey, LANGS, LANG_LABEL, termSources, buildPolishSystem, buildPolishUser } from '../lib/prompt.js';
 import { callModel, cancelledError } from '../lib/api.js';
 import { isInLanguage, detectLanguage, sameLanguage } from '../lib/lang.js';
 import { cacheGet, cacheSetMany } from '../lib/cache.js';
@@ -113,7 +113,7 @@ function snapshot(storage, settings) {
 const scheduled = new WeakMap();
 // SillyTavern replaces the settings object when loading another profile.
 const initialized = new WeakSet();
-export function S() {
+function globalSettings() {
     const { extensionSettings: all, accountStorage } = ctx();
     if (initialized.has(all[MODULE])) return all[MODULE];
     const prefs = readPreferences(accountStorage);
@@ -144,6 +144,71 @@ export function S() {
     return s;
 }
 
+// Only translation preferences can travel with an exported chat. Never read
+// connection settings, credentials or arbitrary object keys from its metadata.
+export const chatFields = Object.freeze({
+    storyLang: '이야기 언어', viewLang: '보는 언어', notes: '역주 달기', noteLevel: '역주 상세도',
+    pairDialogue: '대사 원문 병기', classicRead: '고전 한자음', contextOn: '앞 번역 참고', wholeText: '본문 전체 번역',
+});
+
+function validField(key, value) {
+    if (!Object.hasOwn(chatFields, key)) return false;
+    if (key === 'storyLang' || key === 'viewLang') return LANGS.includes(value) || (key === 'storyLang' && value === 'Auto');
+    if (key === 'noteLevel') return ['normal', 'detailed', 'thorough'].includes(value);
+    return typeof value === 'boolean';
+}
+
+function chatValues() {
+    const values = ctx().chatMetadata?.prism_lab_options;
+    return values && typeof values === 'object' && !Array.isArray(values) && inChat() ? values : null;
+}
+
+function pinned(values, key) {
+    return !!values && Object.hasOwn(values, key) && validField(key, values[key]);
+}
+export const chatPinned = key => pinned(chatValues(), key);
+
+function saveOptions(c) {
+    if (c.saveMetadataDebounced) c.saveMetadataDebounced();
+    else c.saveMetadata?.();
+}
+
+export function pinChatField(key, enabled) {
+    const c = ctx(), md = c.chatMetadata;
+    if (!inChat() || !md || !Object.hasOwn(chatFields, key)) return false;
+    const values = chatValues() || {};
+    if (enabled) values[key] = S()[key];
+    else delete values[key];
+    if (Object.keys(values).length) md.prism_lab_options = values;
+    else delete md.prism_lab_options;
+    saveOptions(c);
+    return true;
+}
+
+// Keep the underlying account settings intact, including when save() snapshots them.
+const views = new WeakMap();
+export function S() {
+    const base = globalSettings(), values = chatValues();
+    if (!values) return base;
+    const cached = views.get(values);
+    if (cached?.base === base) return cached.view;
+    const view = new Proxy(base, {
+        get(target, key) {
+            return pinned(values, key) ? values[key] : target[key];
+        },
+        set(target, key, value) {
+            if (!pinned(values, key)) return Reflect.set(target, key, value);
+            if (validField(key, value) && values[key] !== value && values === chatValues()) {
+                values[key] = value;
+                saveOptions(ctx());
+            }
+            return true;
+        },
+    });
+    views.set(values, { base, view });
+    return view;
+}
+
 export function activeChoice() {
     const id = ctx().chatMetadata?.prism_lab_style ?? S().styleChoice;
     if (id?.picks && typeof id.picks === 'object') return { name: '사용자 설정', picks: id.picks, note: typeof id.note === 'string' ? id.note : '' };
@@ -151,7 +216,7 @@ export function activeChoice() {
 }
 export const currentStyle = () => resolveStyle(S(), activeChoice());
 export function save() {
-    const c = ctx(), settings = S();
+    const c = ctx(), settings = globalSettings();
     c.saveSettingsDebounced();
     if (!c.accountStorage) return;
     clearTimeout(scheduled.get(settings));
@@ -519,6 +584,7 @@ function checkStoryLang(id, text) {
         + '이야기 언어를 “자동 감지”로 두면 메시지마다 맞는 프롬프트를 골라요.', 'Prism', {
         timeOut: 15000, extendedTimeOut: 5000, closeButton: true,
         onclick: () => {
+            if (key !== `${ctx().chatId ?? ctx().getCurrentChatId?.() ?? ''}|${S().storyLang}|${d}`) return;
             S().storyLang = target;
             save();
             hooks.onSettingsChanged?.();

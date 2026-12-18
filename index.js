@@ -17,7 +17,7 @@ function init() {
     registerCommands();
     const { eventSource, event_types } = ctx();
     for (const key of ['CHAT_CHANGED', 'CHARACTER_EDITED', 'WORLDINFO_UPDATED', 'WORLDINFO_SETTINGS_UPDATED', 'GROUP_UPDATED']) {
-        if (event_types[key]) eventSource.on(event_types[key], () => { syncWorld(); refreshPanel(); });
+        if (event_types[key]) eventSource.on(event_types[key], () => { syncWorld(); refreshPanel(key === 'CHAT_CHANGED'); });
     }
 }
 

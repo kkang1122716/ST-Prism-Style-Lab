@@ -3,7 +3,7 @@ import { renderActivity } from './activity.js';
 import { rolePriorities, taskBody } from '../lib/directive.js';
 import { popupSurface, confirmPanel, showPanel } from './surface.js';
 import { renderStyles } from './styles.js';
-import { currentStyle, passageBodies, translationTargets, requestGroups, storyLangOf } from './core.js';
+import { chatFields, chatPinned, pinChatField, currentStyle, passageBodies, translationTargets, requestGroups, storyLangOf } from './core.js';
 // Settings panel and the prompt preview. The voice & glossary manager is in book.js.
 
 import { LANGS, LANG_LABEL, PROMPT_VARS, lintPrompt, formatRules, noteRules, CLASSIC_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
@@ -122,11 +122,18 @@ function html() {
         <div id="pz_pair">
         <button type="button" class="pz-model-link" data-page="model">${glyph('model')}번역 모델<span data-sum="model"></span>${glyph('next')}</button>
         <small class="pz-method-summary" data-sum="method"></small>
+        <details id="pz_scope">
+          <summary>이 채팅에만 적용 <small id="pz_scope_state"></small></summary>
+          <div class="pz-note">먼저 항목을 선택한 뒤 설정을 바꾸세요. 체크를 풀면 이 채팅의 값을 지우고 공통 설정을 따라요.</div>
+          <div class="pz-scopes">${Object.entries(chatFields).map(([key, title]) =>
+              `<label><input type="checkbox" data-scope="${key}">${title}</label>`).join('')}</div>
+        </details>
         <div class="pz-langs">
           <label class="pz-field"><span>이야기 언어</span><select class="text_pole" data-k="storyLang">${langOptions(true)}</select></label>
           <button type="button" class="pz-swap" id="pz_swap" title="서로 바꾸기" aria-label="언어 서로 바꾸기">${glyph('swap')}</button>
           <label class="pz-field"><span>보는 언어</span><select class="text_pole" data-k="viewLang">${langOptions(false)}</select></label>
         </div>
+        <div id="pz_swap_hint" class="pz-note">두 언어의 적용 범위가 같을 때 서로 바꿀 수 있어요.</div>
         <div class="pz-chat-auto" id="pz_chat_auto">
           <div class="pz-sub">이 채팅방 자동 번역</div>
           <div class="pz-seg">${[['', '기본값'], ['on', '자동'], ['off', '수동']].map(([v, label]) => `
@@ -332,7 +339,21 @@ function setPath(o, p, v) {
     ks.reduce((a, k) => (a[k] ??= {}), o)[last] = v;
 }
 
+function syncScope() {
+    const open = inChat() && !!ctx().chatMetadata;
+    const labels = [];
+    $('#pz_scope').toggle(open).find('[data-scope]').each(function () {
+        this.checked = chatPinned(this.dataset.scope);
+        if (this.checked) labels.push(chatFields[this.dataset.scope]);
+    });
+    $('#pz_scope_state').text(labels.join(' · ') || '공통 설정 사용 중');
+    const mixed = chatPinned('storyLang') !== chatPinned('viewLang');
+    $('#pz_swap').prop('disabled', mixed).attr('title', mixed ? '두 언어의 적용 범위를 맞춰 주세요' : '서로 바꾸기');
+    $('#pz_swap_hint').toggle(mixed);
+}
+
 function syncForm() {
+    syncScope();
     const s = S();
     $('#pz_settings [data-k]').each(function () {
         const v = getPath(s, this.dataset.k);
@@ -505,7 +526,8 @@ function syncChatAuto() {
                 : `현재 기본값은 ${S().autoTranslate ? '자동' : '수동'}이에요.`);
 }
 
-export function refreshPanel() {
+export function refreshPanel(chatChanged = false) {
+    if (chatChanged === true) { syncForm(); promptToCurrent(); }
     renderStyles(derived);
     syncChatAuto();
     refreshBookCount();
@@ -557,6 +579,14 @@ export function mountSettings() {
     refreshPanel();
     const root = $('#pz_settings');
 
+    root.on('change', '[data-scope]', function () {
+        const key = this.dataset.scope;
+        const before = S()[key];
+        pinChatField(key, this.checked);
+        syncForm();
+        if (key === 'storyLang' || key === 'viewLang') promptToCurrent();
+        if (key === 'pairDialogue' && before !== S()[key]) decorateAll();
+    });
     root.on('input change', '[data-k]', function (event) {
         const s = S();
         let v;
@@ -566,9 +596,9 @@ export function mountSettings() {
         else v = this.value;
         setPath(s, this.dataset.k, v);
         if (this.type === 'checkbox') root.find(`[data-k="${this.dataset.k}"]`).prop('checked', v);
-        save();
-        derived();
         const k = this.dataset.k;
+        if (!chatPinned(k)) save();
+        derived();
         if (k === 'viewLang' || k === 'storyLang') promptToCurrent();
         if (k === 'enabled' || k === 'btnPlace' || k.startsWith('btns.')) refreshButtons();
         if (k === 'enabled' || (k === 'pairDialogue' && event.type === 'change')) decorateAll();
@@ -590,7 +620,8 @@ export function mountSettings() {
         const s = S();
         if (s.storyLang === 'Auto') { toastr.info('이야기 언어가 “자동 감지”면 바꿀 수 없어요.', 'Prism'); return; }
         [s.storyLang, s.viewLang] = [s.viewLang, s.storyLang];
-        save(); syncForm(); promptToCurrent();
+        if (!chatPinned('storyLang')) save();
+        syncForm(); promptToCurrent();
     });
 
     $('#pz_chat_all').on('click', () => translateChat());
