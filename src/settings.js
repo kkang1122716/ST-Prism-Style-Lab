@@ -27,7 +27,7 @@ const seg = (key, name, items) => `<div class="pz-seg">${items.map(([v, label, i
 const noteLevels = {
     normal: ['보통', '찾아봐야 할 낯선 말에만 달아요.'],
     detailed: ['자세히', '축시·일각 같은 옛 단위와 직함도 처음 나올 때 설명해요.'],
-    thorough: ['매우 자세히', '낯선 한자어와 고사성어도 나올 때마다 설명해요. 출력 토큰이 늘 수 있어요.'],
+    thorough: ['매우 자세히', '낯선 한자어와 고사성어까지 설명해요. 같은 뜻은 메시지마다 한 번만 표시해요.'],
 };
 const notePicker = id => `<div class="pz-note-picker">
     <div class="pz-sub">역주 상세도</div>

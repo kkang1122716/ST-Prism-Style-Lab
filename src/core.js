@@ -691,7 +691,7 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
     const { seg, bodies, same, targets: eligible } = translationTargets(source, to, only);
     const out = new Array(bodies.length).fill(null);
     const supplement = values => notes && to === 'Korean' && ['detailed', 'thorough'].includes(noteLevel)
-        ? supplementTimeNotes(bodies, values, noteLevel === 'thorough') : values;
+        ? supplementTimeNotes(bodies, values) : values;
     const passage = wholeText && !only;
     let method = only ? 'paragraph' : passage ? 'whole' : 'numbered';
     // Two identical lines can have different speakers or meanings within one passage.
