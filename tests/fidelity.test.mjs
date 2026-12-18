@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { S, getBook, translateMessage, translateSlots, versionsOf } from '../src/core.js';
-import { buildSystem, buildMergeSystem, characterGuidance, SCAN_DEFAULT } from '../lib/prompt.js';
+import { buildSystem, buildPolishSystem, buildMergeSystem, characterGuidance, SCAN_DEFAULT } from '../lib/prompt.js';
 import { builtins, fidelity } from '../lib/styles.js';
 
 const source = '<v n="周" e="angry">“林先生呢？”</v>';
@@ -32,13 +32,24 @@ function checkRules(text) {
     assert.equal(text.split(fidelity).length, 2);
     assert.match(text, /subject and object of each clause/);
     assert.match(text, /Preserve intensity/);
+    assert.equal(text.split('발화마다 원문의 직설성, 부드러움, 경멸, 비속어의 강도를 맞춘다.').length, 2);
+    assert.match(text, /놀림과 걱정은 말의 리듬으로 살린다/);
     assert.match(text, /speaker and listener of every utterance/);
     assert.match(text, /nicknames, courtesy names, titles/);
     assert.match(text, /임 선생을 높여 부름/);
     assert.match(text, /林先生 → 임 선생/);
     assert.doesNotMatch(text, /UNRELATED|林公/);
 }
-for (const nuance of Object.keys(builtins)) checkRules(buildSystem({ ...opts, nuance }));
+for (const nuance of Object.keys(builtins)) {
+    for (const passage of [false, true]) checkRules(buildSystem({ ...opts, nuance, passage }));
+}
+for (const prompt of [
+    buildSystem({ ...opts, targetLang: 'Japanese' }),
+    buildPolishSystem('Japanese', from), buildMergeSystem('Japanese'),
+]) {
+    assert.equal(prompt.split('directness, gentleness, contempt and level of profanity').length, 2);
+    assert.doesNotMatch(prompt, /발화마다 원문의/);
+}
 assert.match(buildSystem(opts), /뜻을 이해한 뒤 한국어로 다시 쓴다/);
 assert.match(SCAN_DEFAULT, /separate entries even for one person/);
 assert.equal(characterGuidance({ ...opts, settings: { useBook: false } }), '');

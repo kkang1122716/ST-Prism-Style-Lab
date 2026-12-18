@@ -87,6 +87,6 @@ const flowingMartial = resolveStyle({}, { picks: {
     dialogue: 'wuxia', rhythm: 'base', idioms: 'base',
 } }).text;
 assert.match(flowingMartial, /smooth transitions/);
-assert.match(flowingMartial, /speaker’s voice notes.*bluntness, contempt and profanity/);
+assert.match(flowingMartial, /spoken wuxia dialogue/);
 assert.doesNotMatch(flowingMartial, /firm refusal/);
 assert.doesNotMatch(resolveStyle({}, 'balanced').text, /spoken wuxia dialogue/);
